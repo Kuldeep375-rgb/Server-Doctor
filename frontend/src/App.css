@@ -1,0 +1,87 @@
+/* 🩺 Server Doctor - Global Styling & Animation Engine */
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 222 47% 4%;
+    --foreground: 210 40% 98%;
+    /* Server Doctor Primary: Cyber Cyan */
+    --primary: 187 100% 50%; 
+    --primary-foreground: 222 47% 4%;
+    --secondary: 217 32% 12%;
+    --muted: 217 32% 17%;
+    --accent: 187 100% 50%;
+    /* Status Colors */
+    --success: 142 71% 45%;
+    --warning: 38 92% 50%;
+    --destructive: 0 84% 60%;
+    --border: 217 32% 17%;
+    --radius: 0.75rem;
+  }
+}
+
+body {
+  @apply bg-background text-foreground antialiased selection:bg-primary/30;
+  font-feature-settings: "ss01", "ss02", "cv01", "cv02", "cv03";
+}
+
+/* 🧪 Glassmorphism Logic used across Dashboard & Settings */
+.glass-card {
+  @apply bg-secondary/40 backdrop-blur-md border border-border/50 rounded-xl transition-all duration-300;
+}
+
+.glass-card:hover {
+  @apply border-primary/30 shadow-[0_0_20px_rgba(0,242,255,0.05)];
+}
+
+/* ⚡ Custom Animations for Live Monitoring */
+
+@keyframes float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-10px); }
+}
+
+.animate-float {
+  animation: float 6s ease-in-out infinite;
+}
+
+@keyframes spin-slow {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.animate-spin-slow {
+  animation: spin-slow 8s linear infinite;
+}
+
+/* Neon Pulse for Active Agents like 56.10 */
+.status-online {
+  @apply bg-success/20 text-success border-success/30 shadow-[0_0_10px_rgba(16,185,129,0.3)];
+}
+
+.status-warning {
+  @apply bg-warning/20 text-warning border-warning/30 shadow-[0_0_245,158,11,0.3)];
+}
+
+/* 🖱️ Cyber-Monospace Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  @apply bg-background;
+}
+
+::-webkit-scrollbar-thumb {
+  @apply bg-muted-foreground/20 rounded-full hover:bg-primary/40 transition-colors;
+}
+
+/* Interactive Utility for Grid Backgrounds */
+.bg-grid-cyan {
+  background-image: radial-gradient(circle at 2px 2px, rgba(0, 242, 255, 0.05) 1px, transparent 0);
+  background-size: 24px 24px;
+}

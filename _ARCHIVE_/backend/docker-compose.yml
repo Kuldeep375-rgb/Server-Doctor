@@ -1,0 +1,33 @@
+version: '3.8'
+
+services:
+  # 🧊 TIMESCALEDB (For Long-Term Logs & History)
+  timescaledb:
+    image: timescale/timescaledb:latest-pg14
+    container_name: server-doctor_db
+    restart: always
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: password123  # Production me change karna
+      POSTGRES_DB: server_doctor
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+
+  # 🔥 REDIS (For Live Real-Time Speed)
+  redis:
+    image: redis:alpine
+    container_name: server-doctor_cache
+    restart: always
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes
+    volumes:
+      - ./data/redis:/data
+
+  # 🛡️ FAIL2BAN LOG DUMMY (For Security Feature Testing)
+  # Real server par ye nahi chahiye, bas structure ke liye
+volumes:
+  postgres_data:
+  redis_data:
