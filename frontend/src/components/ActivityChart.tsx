@@ -14,7 +14,7 @@ export function ActivityChart() {
     const fetchGraphData = async () => {
       try {
         // Server Doctor (56.20) se 'KULDEEPAGENT' ka live data fetch karo
-        const response = await fetch(`http://192.168.56.20:8001/api/v1/nodes/${activeNodeId}/stats`);
+        const response = await fetch(`${window.location.protocol}//${window.location.hostname}:8001/api/v1/nodes/${activeNodeId}/stats`);
         if (response.ok) {
           const data = await response.json();
           setLiveData(data);

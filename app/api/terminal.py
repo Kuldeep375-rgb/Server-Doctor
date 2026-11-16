@@ -1,29 +1,30 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 import uuid
 import time
 import json
 import asyncio
 from app.core.state import REALTIME_NODES
 from app.api.settings import get_async_db
+from app.core.auth import require_permission
 
 router = APIRouter(prefix="/api/v1/terminal", tags=["Command Center"])
 
 BLACKLIST = ["rm -rf", "mkfs", "dd ", "shutdown -h", ":(){ :|:& };:", "wget", "curl -O"]
 
-async def log_audit(target, command, status):
+async def log_audit(target, command, status, actor="ROOT_ADMIN"):
     try:
         conn = await get_async_db()
         await conn.execute('''CREATE TABLE IF NOT EXISTS command_audit_logs
                         (timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
                          admin TEXT, target TEXT, command TEXT, status TEXT)''')
         await conn.execute("INSERT INTO command_audit_logs (admin, target, command, status) VALUES (?, ?, ?, ?)",
-                     ("ROOT_ADMIN", target, command, status))
+                     (actor, target, command, status))
         await conn.commit()
         await conn.close()
     except Exception as e: pass
 
 @router.get("/nodes")
-async def get_active_nodes():
+async def get_active_nodes(_auth = Depends(require_permission("terminal"))):
     nodes = []
     for node_id, data in REALTIME_NODES.items():
         if data.get("is_online"):
@@ -66,15 +67,16 @@ async def send_cmd(t, command):
         return hostname, ip, f"Masterbrain Queue Error: {str(e)}", False
 
 @router.post("/run")
-async def execute_remote_command(payload: dict):
+async def execute_remote_command(payload: dict, _auth = Depends(require_permission("terminal"))):
     node_id = payload.get("node_id", "").strip()
     command = payload.get("command", "").strip()
+    actor = _auth.get("username", "admin")
 
     if not command: return {"status": "error", "output": "System Error: Empty command received."}
 
     for bad_cmd in BLACKLIST:
         if bad_cmd in command:
-            asyncio.create_task(log_audit(node_id, command, "BLOCKED (Blacklist)"))
+            asyncio.create_task(log_audit(node_id, command, "BLOCKED (Blacklist)", actor))
             return {"status": "error", "output": f"🚨 SECURITY ALERT: Execution Denied.\nThe command contains prohibited destructive arguments ('{bad_cmd}')."}
 
     targets = []
@@ -85,10 +87,10 @@ async def execute_remote_command(payload: dict):
         if node and node.get("is_online"): targets.append(node)
 
     if not targets:
-        asyncio.create_task(log_audit(node_id, command, "FAILED (Node Offline)"))
+        asyncio.create_task(log_audit(node_id, command, "FAILED (Node Offline)", actor))
         return {"status": "error", "output": "Target node(s) offline or not found."}
 
-    asyncio.create_task(log_audit(node_id, command, "EXECUTED"))
+    asyncio.create_task(log_audit(node_id, command, "EXECUTED", actor))
 
     # 🟢 ASYNC GATHER: Runs commands for all targets simultaneously without blocking!
     results = await asyncio.gather(*[send_cmd(t, command) for t in targets])

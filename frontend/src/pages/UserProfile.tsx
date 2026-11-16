@@ -1,92 +1,139 @@
-import { User, Lock, Shield, Smartphone, Key, Save, Eye, EyeOff } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
 import { useState } from "react";
+import { User, ShieldCheck, KeyRound, AlertTriangle } from "lucide-react";
+import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
 
 export default function UserProfile() {
-  const [showPass, setShowPass] = useState(false);
+  const { user, token } = useAuth();
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [isUpdating, setIsUpdating] = useState(false);
+
+  const API_BASE = `http://${window.location.hostname}:8001`;
+
+  const handleUpdatePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPassword !== confirmPassword) {
+      toast.error("New passwords do not match!");
+      return;
+    }
+
+    setIsUpdating(true);
+    toast.loading("Updating security credentials...");
+
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/auth/change-password`, {
+        method: "POST",
+        headers: { 
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${token}`
+        },
+        body: JSON.stringify({ current_password: currentPassword, new_password: newPassword })
+      });
+      
+      toast.dismiss();
+      if (res.ok) {
+        toast.success("Password updated successfully!");
+        setCurrentPassword("");
+        setNewPassword("");
+        setConfirmPassword("");
+      } else {
+        const data = await res.json();
+        toast.error(data.detail || "Failed to update password");
+      }
+    } catch (error) {
+      toast.dismiss();
+      toast.error("Network error while updating password");
+    } finally {
+      setIsUpdating(false);
+    }
+  };
 
   return (
-    <div className="space-y-8 max-w-5xl transition-colors duration-500">
-      <div>
-        <h1 className="text-3xl font-black text-slate-900 dark:text-white tracking-tight flex items-center gap-3 italic uppercase transition-colors duration-500">
-          <User className="h-8 w-8 text-cyan-600 dark:text-cyan-400 transition-colors duration-500" /> My Account Security
+    <div className="p-8 max-w-4xl mx-auto space-y-8 animate-in fade-in duration-500">
+      
+      <div className="mb-8">
+        <h1 className="text-2xl font-black text-slate-900 dark:text-white italic tracking-widest uppercase flex items-center gap-3">
+          <User className="h-6 w-6 text-cyan-500" /> My Profile
         </h1>
-        <p className="text-slate-500 mt-2 font-medium uppercase text-[10px] tracking-widest transition-colors duration-500">Manage your personal credentials and session security.</p>
+        <p className="text-[10px] text-slate-500 font-bold uppercase tracking-[0.2em] mt-2">Manage Identity & Security</p>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
+        {/* Profile Card */}
+        <div className="md:col-span-1 bg-white dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800 rounded-3xl p-8 shadow-sm dark:shadow-xl h-fit">
+          <div className="flex flex-col items-center text-center">
+            <div className="w-20 h-20 bg-cyan-500/10 border border-cyan-500/30 rounded-full flex items-center justify-center text-cyan-500 mb-4 shadow-lg shadow-cyan-500/20">
+              <ShieldCheck className="h-10 w-10" />
+            </div>
+            <h2 className="text-xl font-black text-slate-900 dark:text-white uppercase tracking-wider">{user?.full_name || user?.username}</h2>
+            <p className="text-[10px] text-slate-500 uppercase tracking-widest mt-1 mb-4">{user?.email}</p>
+            <span className="px-4 py-1.5 bg-cyan-50 text-cyan-700 dark:bg-cyan-500/10 dark:text-cyan-400 border border-cyan-200 dark:border-cyan-500/20 rounded-full text-[10px] font-black uppercase tracking-widest">
+              Role: {user?.role || "VIEWER"}
+            </span>
+          </div>
+        </div>
 
-        {/* LEFT: PERSONAL INFO */}
-        <div className="bg-white dark:bg-[#0B1120] border border-slate-200 dark:border-white/5 rounded-3xl p-8 space-y-8 shadow-md dark:shadow-2xl transition-colors duration-500">
-           <h2 className="text-[10px] font-black text-cyan-600 dark:text-cyan-500 uppercase tracking-widest flex items-center gap-2 transition-colors duration-500">
-              <User className="h-4 w-4" /> Personal Details
-           </h2>
+        {/* Security / Password Change */}
+        <div className="md:col-span-2 bg-white dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800 rounded-3xl p-8 shadow-sm dark:shadow-xl">
+          <h3 className="text-sm font-black text-slate-900 dark:text-white uppercase tracking-widest mb-6 flex items-center gap-2">
+            <KeyRound className="h-4 w-4 text-cyan-500" /> Security Credentials
+          </h3>
 
-           <div className="flex items-center gap-6">
-              <div className="h-20 w-20 rounded-full bg-slate-100 dark:bg-slate-800 border-2 border-cyan-300 dark:border-cyan-500/50 flex items-center justify-center text-2xl font-black text-cyan-600 dark:text-cyan-400 transition-colors duration-500 shadow-sm dark:shadow-none">
-                 AR
+          <form onSubmit={handleUpdatePassword} className="space-y-5">
+            <div>
+              <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest block mb-2">Current Password</label>
+              <input 
+                type="password" 
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                className="w-full bg-slate-50 dark:bg-[#060B14] border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white py-3 px-4 rounded-xl outline-none focus:border-cyan-500/50 transition-colors"
+                required
+              />
+            </div>
+            
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+              <div>
+                <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest block mb-2">New Password</label>
+                <input 
+                  type="password" 
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  className="w-full bg-slate-50 dark:bg-[#060B14] border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white py-3 px-4 rounded-xl outline-none focus:border-cyan-500/50 transition-colors"
+                  required
+                />
               </div>
               <div>
-                 <Button variant="outline" size="sm" className="border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 bg-white dark:bg-transparent text-xs font-bold transition-colors duration-300 hover:bg-slate-50 dark:hover:bg-white/5">CHANGE AVATAR</Button>
-                 <p className="text-[9px] text-slate-500 mt-2 transition-colors duration-500">Max file size: 2MB</p>
+                <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest block mb-2">Confirm New Password</label>
+                <input 
+                  type="password" 
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  className="w-full bg-slate-50 dark:bg-[#060B14] border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white py-3 px-4 rounded-xl outline-none focus:border-cyan-500/50 transition-colors"
+                  required
+                />
               </div>
-           </div>
-
-           <div className="space-y-4">
-              <div className="space-y-2">
-                 <label className="text-[10px] font-bold text-slate-500 uppercase transition-colors duration-500">Display Name</label>
-                 <Input className="bg-slate-50 dark:bg-black/40 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:border-cyan-400 dark:focus:border-cyan-500/50 transition-colors duration-300 shadow-sm dark:shadow-none" defaultValue="Admin Root" />
-              </div>
-              <div className="space-y-2">
-                 <label className="text-[10px] font-bold text-slate-500 uppercase transition-colors duration-500">Email Address</label>
-                 <Input className="bg-slate-100 dark:bg-black/40 border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 cursor-not-allowed transition-colors duration-300 shadow-sm dark:shadow-none" defaultValue="admin@server-doctor.io" disabled />
-              </div>
-           </div>
-        </div>
-
-        {/* RIGHT: SECURITY & PASSWORD */}
-        <div className="space-y-8">
-            <div className="bg-slate-50 dark:bg-slate-900/40 border border-red-200 dark:border-red-500/20 rounded-3xl p-8 space-y-6 transition-colors duration-500 shadow-sm dark:shadow-none">
-               <h2 className="text-[10px] font-black text-red-600 dark:text-red-400 uppercase tracking-widest flex items-center gap-2 transition-colors duration-500">
-                  <Lock className="h-4 w-4" /> Password Reset
-               </h2>
-
-               <div className="space-y-4">
-                  <div className="relative">
-                     <Input
-                        type={showPass ? "text" : "password"}
-                        placeholder="Current Password"
-                        className="bg-white dark:bg-black/40 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white pr-10 focus:border-red-400 dark:focus:border-red-500/50 transition-colors duration-300 shadow-sm dark:shadow-none"
-                     />
-                     <button onClick={() => setShowPass(!showPass)} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500 hover:text-slate-600 dark:hover:text-white transition-colors duration-300">
-                        {showPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                     </button>
-                  </div>
-                  <Input type="password" placeholder="New Password" className="bg-white dark:bg-black/40 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:border-red-400 dark:focus:border-red-500/50 transition-colors duration-300 shadow-sm dark:shadow-none" />
-                  <Input type="password" placeholder="Confirm New Password" className="bg-white dark:bg-black/40 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:border-red-400 dark:focus:border-red-500/50 transition-colors duration-300 shadow-sm dark:shadow-none" />
-
-                  <Button onClick={() => toast.success("Password Updated!")} className="w-full bg-red-600 hover:bg-red-500 text-white font-bold text-xs uppercase shadow-sm dark:shadow-md transition-colors duration-300">
-                     Update Credentials
-                  </Button>
-               </div>
             </div>
 
-            {/* 2FA TOGGLE */}
-            <div className="bg-blue-50 dark:bg-blue-500/5 border border-blue-200 dark:border-blue-500/20 rounded-3xl p-6 flex items-center justify-between transition-colors duration-500 shadow-sm dark:shadow-none">
-               <div className="flex gap-4">
-                  <div className="p-3 bg-blue-100 dark:bg-blue-500/10 rounded-xl text-blue-600 dark:text-blue-400 transition-colors duration-500"><Smartphone className="h-6 w-6" /></div>
-                  <div>
-                     <h3 className="text-sm font-black text-slate-900 dark:text-white uppercase transition-colors duration-500">Two-Factor Auth</h3>
-                     <p className="text-[10px] text-blue-600/70 dark:text-blue-300/60 font-medium mt-1 transition-colors duration-500">Secure account via Authenticator App.</p>
-                  </div>
-               </div>
-               <Switch className="data-[state=checked]:bg-blue-500 dark:data-[state=checked]:bg-blue-500" />
+            <div className="p-4 bg-yellow-50 dark:bg-yellow-500/10 border border-yellow-200 dark:border-yellow-500/20 rounded-xl flex items-start gap-3 mt-6">
+              <AlertTriangle className="h-5 w-5 text-yellow-600 dark:text-yellow-500 shrink-0" />
+              <p className="text-[10px] font-bold text-yellow-800 dark:text-yellow-400 uppercase tracking-wider leading-relaxed">
+                Updating your password will immediately terminate all other active sessions across devices. You will remain logged in on this browser.
+              </p>
             </div>
-        </div>
 
+            <div className="pt-4 flex justify-end">
+              <button 
+                type="submit" 
+                disabled={isUpdating}
+                className="bg-cyan-600 hover:bg-cyan-500 text-white font-black text-[10px] uppercase tracking-widest py-3 px-8 rounded-xl transition-all shadow-md disabled:opacity-50"
+              >
+                {isUpdating ? "Saving..." : "Update Password"}
+              </button>
+            </div>
+          </form>
+        </div>
       </div>
     </div>
   );

@@ -4,7 +4,7 @@ import { Zap, ShieldCheck, Clock, Activity, Settings, RotateCw, Server, Terminal
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
 
-const API_BASE = "http://192.168.56.20:8001";
+const API_BASE = `${window.location.protocol}//${window.location.hostname}:8001`;
 
 export default function Healing() {
   const [nodes, setNodes] = useState<any[]>([]);

@@ -3,7 +3,7 @@ import { Share2, Server, Activity, ShieldCheck } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from "@/components/ui/tooltip";
 import axios from "axios";
 
-const API_BASE = "http://192.168.56.20:8001";
+const API_BASE = `${window.location.protocol}//${window.location.hostname}:8001`;
 
 export default function NetworkMap() {
   const [nodes, setNodes] = useState<any[]>([]);

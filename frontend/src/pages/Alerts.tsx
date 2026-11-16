@@ -6,7 +6,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { toast } from "sonner";
 import axios from "axios";
 
-const API_BASE = "http://192.168.56.20:8001";
+const API_BASE = `${window.location.protocol}//${window.location.hostname}:8001`;
 
 export default function IncidentForensics() {
   const [logs, setLogs] = useState<any[]>([]);

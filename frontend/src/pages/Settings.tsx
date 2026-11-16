@@ -7,7 +7,7 @@ import { Switch } from "@/components/ui/switch";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from "@/components/ui/dialog";
 
-const API_BASE = "http://192.168.56.20:8001";
+const API_BASE = `${window.location.protocol}//${window.location.hostname}:8001`;
 
 const initialSnapshots = [
   { id: "s1", name: "db-backup-v2.enc", source: "PROD-DB-01", date: "Feb 18, 10:00 AM", size: "4.2 GB" },

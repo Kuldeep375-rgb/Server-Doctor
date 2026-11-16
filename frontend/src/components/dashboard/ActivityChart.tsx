@@ -8,7 +8,8 @@ export function ActivityChart() {
   useEffect(() => {
     const fetchLivePulse = async () => {
       try {
-        const nodesRes = await fetch("http://192.168.56.20:8001/api/v1/nodes");
+        const apiBase = `${window.location.protocol}//${window.location.hostname}:8001`;
+        const nodesRes = await fetch(`${apiBase}/api/v1/nodes`);
         if (!nodesRes.ok) throw new Error("Backend Error");
         const nodes = await nodesRes.json();
         
@@ -19,7 +20,7 @@ export function ActivityChart() {
         }
 
         const activeNodeId = nodes[0].id;
-        const statsRes = await fetch(`http://192.168.56.20:8001/api/v1/nodes/${activeNodeId}/stats`);
+        const statsRes = await fetch(`${apiBase}/api/v1/nodes/${activeNodeId}/stats`);
         if (statsRes.ok) {
           const stats = await statsRes.json();
           if (stats.length === 0) {

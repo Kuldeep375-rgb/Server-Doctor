@@ -4,8 +4,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
+import { useAuth } from "@/context/AuthContext";
+import { Lock } from "lucide-react";
 
 export default function LogStreamer() {
+  const { user } = useAuth();
+  const canDownload = user?.role === "ADMINISTRATOR" || (user?.permissions || []).includes("report_telemetry");
   const [logs, setLogs] = useState<any[]>([]);
   const [isPaused, setIsPaused] = useState(false);
   const [search, setSearch] = useState("");
@@ -29,7 +33,8 @@ export default function LogStreamer() {
 
     const connectWS = () => {
       setConnectionStatus("CONNECTING");
-      ws = new WebSocket("ws://192.168.56.20:8001/api/v1/watchdog/telemetry/stream");
+      const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
+      ws = new WebSocket(`${wsProto}//${window.location.hostname}:8001/api/v1/watchdog/telemetry/stream`);
 
       ws.onopen = () => {
         setConnectionStatus("CONNECTED");
@@ -104,6 +109,10 @@ export default function LogStreamer() {
   });
 
   const handleDownload = () => {
+     if (!canDownload) {
+         toast.error("You don't have permission to download this report.");
+         return;
+     }
      if (filteredLogs.length === 0) {
          toast.error("No logs to download!");
          return;
@@ -179,8 +188,8 @@ export default function LogStreamer() {
               {isPaused ? "RESUME" : "PAUSE"}
            </Button>
 
-           <Button variant="outline" onClick={handleDownload} title="Download current view" className="h-9 border-slate-300 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800 transition-all duration-300 shadow-sm dark:shadow-none">
-              <Download className="h-4 w-4" />
+           <Button variant="outline" onClick={handleDownload} disabled={!canDownload} title={canDownload ? "Download current view" : "You don't have permission to download this report"} className="h-9 border-slate-300 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800 transition-all duration-300 shadow-sm dark:shadow-none disabled:opacity-40 disabled:cursor-not-allowed">
+              {canDownload ? <Download className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
            </Button>
 
            <Button variant="outline" onClick={handleClearScreen} title="Clear Terminal UI" className="h-9 border-slate-300 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-slate-800 transition-all duration-300 shadow-sm dark:shadow-none">

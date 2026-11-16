@@ -1,7 +1,134 @@
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Depends
 from fastapi.responses import PlainTextResponse
+from app.api.settings import get_db
+from app.core.auth import require_permission
+import os as _os
+
+def _load_template(name):
+    p = _os.path.join(_os.path.dirname(_os.path.dirname(__file__)), "templates", name)
+    with open(p, "r") as f:
+        return f.read()
+import secrets
+import json
+import re
+import uuid
 
 router = APIRouter(tags=["Smart Installers"])
+AGENT_VERSION = "1.0"
+
+# =====================================================================
+# AGENT TOKEN MANAGEMENT
+# =====================================================================
+# Purane tokens rotation ke 7 din baad auto-expire (Datadog-style graceful rotation)
+TOKEN_GRACE_SECONDS = 7 * 24 * 3600
+
+def _token_now() -> int:
+    import time as _t
+    return int(_t.time())
+
+def _token_now_str() -> str:
+    import datetime as _dt
+    return _dt.datetime.now().isoformat()
+
+def _read_token_row():
+    conn = get_db()
+    try:
+        cur = conn.execute("SELECT config FROM system_settings WHERE channel='agent_token'")
+        row = cur.fetchone()
+        if not row:
+            return [], "", 0
+        try:
+            data = json.loads(row[0])
+        except Exception:
+            return [], "", 0
+        if isinstance(data.get("tokens"), list):
+            toks = [t for t in data["tokens"] if t]
+            curr = data.get("current") or (toks[0] if toks else "")
+            return toks, curr, int(data.get("rotated_at") or 0)
+        if data.get("token"):
+            return [data["token"]], data["token"], 0
+        return [], "", 0
+    finally:
+        try: conn.close()
+        except Exception: pass
+
+def _write_token_row(tokens, current, rotated_at):
+    conn = get_db()
+    try:
+        conn.execute("DELETE FROM system_settings WHERE channel='agent_token'")
+        conn.execute(
+            "INSERT INTO system_settings (channel, config) VALUES ('agent_token', ?)",
+            (json.dumps({"tokens": tokens, "current": current, "rotated_at": rotated_at}),),
+        )
+        conn.commit()
+    finally:
+        try: conn.close()
+        except Exception: pass
+
+def get_agent_token() -> str:
+    _, current, _ = _read_token_row()
+    if current:
+        return current
+    token = secrets.token_urlsafe(32)
+    now = _token_now()
+    _write_token_row([token], token, now)
+    return token
+
+def get_valid_agent_tokens() -> list:
+    tokens, current, rotated_at = _read_token_row()
+    if not tokens:
+        return []
+    now = _token_now()
+    valid = [current] if current else []
+    for t in tokens:
+        if t and t != current:
+            if not rotated_at or (now - rotated_at) < TOKEN_GRACE_SECONDS:
+                valid.append(t)
+    return valid
+
+def regenerate_agent_token() -> str:
+    token = secrets.token_urlsafe(32)
+    tokens, _, _ = _read_token_row()
+    all_tokens = [token] + [t for t in existing if t != token][:2] if (existing := tokens) else [token]
+    _write_token_row(all_tokens, token, _token_now())
+    return token
+
+@router.post("/token/revoke-old")
+async def revoke_old_agent_tokens(_: dict = Depends(require_permission("servers_control"))):
+    tokens, current, _ = _read_token_row()
+    if not current:
+        current = get_agent_token()
+    revoked = len([t for t in tokens if t != current])
+    _write_token_row([current], current, _token_now())
+    return {"revoked": revoked, "token": current, "agent_version": AGENT_VERSION}
+
+def _valid_installer_token(token: str) -> bool:
+    import hmac as _hm
+    if not token:
+        return False
+    for _vt in get_valid_agent_tokens():
+        if _hm.compare_digest(str(_vt), str(token)):
+            return True
+    return False
+
+@router.get("/token")
+async def get_installer_token(_: dict = Depends(require_permission("servers_control"))):
+    return {"token": get_agent_token(), "agent_version": AGENT_VERSION}
+
+@router.post("/token/regenerate")
+async def regenerate_installer_token(_: dict = Depends(require_permission("servers_control"))):
+    return {"token": regenerate_agent_token(), "agent_version": AGENT_VERSION}
+
+def _license_has_capacity():
+    try:
+        from app.core.state import REALTIME_NODES as _INS_NODES
+        from app.core.db import get_license_data as _ins_lic
+        lic = _ins_lic() or {}
+        max_n = int(str(lic.get("max_nodes", "1")).strip() or 1)
+        used = len(_INS_NODES)
+        return (used < max_n), used, max_n
+    except Exception:
+        return True, 0, 1
 
 def _get_master_url(request: Request):
     fwd_host = request.headers.get("x-forwarded-host")
@@ -11,464 +138,136 @@ def _get_master_url(request: Request):
     return f"{scheme}://{host}"
 
 # =====================================================================
-# 1. LINUX INSTALLER (Titanium Auto-Heal & Memory Sync)
+# 1. RAW LINUX TEMPLATE
 # =====================================================================
+LINUX_AGENT_TEMPLATE = _load_template("linux_agent.sh")
+
 @router.get("/install.sh", response_class=PlainTextResponse)
-async def linux_installer(request: Request, token: str = "DEFAULT_SECURE_TOKEN"):
+async def linux_installer(request: Request, token: str = "", code: str = ""):
+    # Validate code only — it is atomically consumed by /enroll, NOT at download (Bug 1 fix)
+    _code_ok = False
+    if code:
+        try:
+            _db = get_db()
+            _row = _db.execute("SELECT expires_at, used_at FROM enrollment_codes WHERE code=?", (code,)).fetchone()
+            _db.close()
+            if _row and not _row[1]:
+                import datetime as _dt
+                if _row[0] > _dt.datetime.now().isoformat():
+                    _code_ok = True
+        except Exception:
+            pass
+    if not _code_ok and not _valid_installer_token(token):
+        return PlainTextResponse("ERROR: Invalid or missing installer token.\n", status_code=403)
+    _is_upg = request.query_params.get("upgrade", "") == "1"
+    _cap_ok, _used_n, _max_n = _license_has_capacity()
+    if not _cap_ok and not _is_upg:
+        return PlainTextResponse(f"ERROR: License limit reached ({_used_n}/{_max_n} nodes active). Delete a node or upgrade license.\n", status_code=403)
     master_url_base = _get_master_url(request)
-    master_heartbeat = f"{master_url_base}/api/v1/agent/heartbeat"
-    master_result_api = f"{master_url_base}/api/v1/agent/command_result"
-    master_alert_api = f"{master_url_base}/api/v1/watchdog/alert"
-
-    return f"""#!/bin/bash
-set -e
-MASTER_URL="{master_url_base}"
-SECURE_TOKEN="{token}"
-
-echo -e "\\n🚀 [1/6] Initiating Server Doctor V3.5 Enterprise Linux Deployment..."
-
-sudo systemctl stop server-doctor-agent > /dev/null 2>&1 || true
-sudo pkill -f "/opt/server-doctor/agent.py" > /dev/null 2>&1 || true
-
-# 🟢 UNIVERSAL OS DETECTION
-if [ -f /etc/os-release ]; then . /etc/os-release; OS=$ID; else exit 1; fi
-
-echo "🔄 [2/6] Detecting Package Manager for $OS..."
-if command -v apt-get >/dev/null; then
-    sudo apt-get update -y -q > /dev/null || true
-    sudo apt-get install -y -q python3-pip python3-venv > /dev/null
-elif command -v dnf >/dev/null; then
-    sudo dnf install -y -q epel-release > /dev/null || true
-    sudo dnf install -y -q python3-pip > /dev/null
-elif command -v yum >/dev/null; then
-    sudo yum install -y -q epel-release > /dev/null || true
-    sudo yum install -y -q python3-pip > /dev/null
-else
-    echo "⚠️ Unsupported Package Manager. Aborting."
-    exit 1
-fi
-
-sudo mkdir -p /opt/server-doctor
-cd /opt/server-doctor
-if [ ! -d "venv" ]; then python3 -m venv venv; fi
-source venv/bin/activate
-pip install requests psutil urllib3 --quiet
-
-cat << 'PY_EOF' > /opt/server-doctor/agent.py
-import requests, psutil, time, socket, os, threading, json, subprocess, urllib3
-from http.server import BaseHTTPRequestHandler, HTTPServer
-urllib3.disable_warnings()
-
-NODE_ID = "NODE-LINUX-" + socket.gethostname()
-WATCHDOG_RULES = {{}}
-WATCHLIST = ["ssh", "sshd", "mysql", "mariadb", "nginx", "apache2", "httpd", "php-fpm", "docker", "redis", "postgresql"]
-_PROC_CACHE = {{}}
-STATIC_BOOT_TIME = psutil.boot_time()
-MASTER_ALERT_URL = "{master_alert_api}"
-
-# 🟢 LIGHTWEIGHT UPGRADE: TCP Connection Pooling
-# Reuses the same socket for all requests, reducing CPU & Network load significantly.
-http_session = requests.Session()
-
-def get_cpu_by_pid(svc_name, pid):
-    if pid <= 0: return 0.0
+    # Unique install ID per download; revoked on node deletion
+    install_id = uuid.uuid4().hex[:16]
     try:
-        if svc_name not in _PROC_CACHE or _PROC_CACHE[svc_name].pid != pid:
-            _PROC_CACHE[svc_name] = psutil.Process(pid)
-            _PROC_CACHE[svc_name].cpu_percent(interval=None)
-            return 0.0
-        return round(_PROC_CACHE[svc_name].cpu_percent(interval=None), 1)
+        _db = get_db()
+        _db.execute("INSERT INTO install_ids (install_id, created_at, token_used) VALUES (?, ?, ?)",
+                    (install_id, _token_now_str(), token[:8]))
+        _db.commit(); _db.close()
     except: pass
-    return 0.0
-
-def get_systemctl_info(svcs):
-    if not svcs: return {{}}
-    cmd = ["systemctl", "show", "-p", "Id,LoadState,ActiveState,MainPID"] + [f"{{s}}.service" for s in svcs]
-    try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=5).stdout
-        res = {{}}; curr = {{}}
-        for line in out.splitlines():
-            line = line.strip()
-            if not line:
-                if curr.get("Id"): res[curr["Id"].replace(".service", "")] = curr
-                curr = {{}}
-            elif "=" in line:
-                k, v = line.split("=", 1)
-                curr[k] = v
-        if curr.get("Id"): res[curr["Id"].replace(".service", "")] = curr
-        return res
-    except: return {{}}
-
-def watchdog_engine():
-    while True:
-        try:
-            active_rules = {{s: r for s, r in WATCHDOG_RULES.items() if r.get("maintenance_until", 0) < time.time()}}
-            if active_rules:
-                info = get_systemctl_info(list(active_rules.keys()))
-                for svc, rule in active_rules.items():
-                    data = info.get(svc, {{}})
-                    if data.get("LoadState") in ("not-found", "masked"): continue
-
-                    state = data.get("ActiveState", "unknown")
-                    pid = int(data.get("MainPID", "0"))
-
-                    # 🔴 CRASH DETECTED
-                    if state != "active" and rule.get("auto_start") and rule.get("retries", 0) > 0:
-                        try: crash_logs = subprocess.run(f"sudo journalctl -u {{svc}} -n 10 --no-pager -q", shell=True, capture_output=True, text=True, timeout=2).stdout
-                        except: crash_logs = "Logs unavailable."
-
-                        subprocess.run(["sudo", "systemctl", "restart", svc], timeout=10)
-                        rule["retries"] -= 1
-                        rule["is_recovering"] = True
-
-                        try:
-                            http_session.post(MASTER_ALERT_URL, json={{
-                                "node_id": NODE_ID, "service": svc, "type": "CRASH_RESTART",
-                                "message": f"Service {{svc}} crashed. Auto-restarting. Retries left: {{rule['retries']}}",
-                                "deep_logs": crash_logs,
-                                "custom_message": rule.get("custom_message", ""),
-                                "channel": rule.get("alert_channel", "TELEGRAM")
-                            }}, timeout=3, verify=False)
-                        except: pass
-
-                    # 🟢 STABLE & LOAD MONITORING
-                    elif state == "active":
-                        if rule.get("is_recovering", False):
-                            rule["is_recovering"] = False
-                            try:
-                                http_session.post(MASTER_ALERT_URL, json={{
-                                    "node_id": NODE_ID, "service": svc, "type": "RECOVERY_SUCCESS",
-                                    "message": f"Service {{svc}} has successfully recovered and is now running stably.",
-                                    "custom_message": rule.get("custom_message", ""),
-                                    "channel": rule.get("alert_channel", "TELEGRAM")
-                                }}, timeout=3, verify=False)
-                            except: pass
-
-                        # Check CPU Threshold
-                        thresh = rule.get("cpu_alert_threshold", 0)
-                        if thresh > 0:
-                            cpu = get_cpu_by_pid(svc, pid)
-                            if cpu > thresh:
-                                last_alert = rule.get("last_cpu_alert", 0)
-                                if time.time() - last_alert > 1800:
-                                    rule["last_cpu_alert"] = time.time()
-                                    try:
-                                        http_session.post(MASTER_ALERT_URL, json={{
-                                            "node_id": NODE_ID, "service": svc, "type": "CPU_WARNING",
-                                            "message": f"High Load Warning! {{svc}} is using {{cpu}}% CPU (Limit: {{thresh}}%).",
-                                            "custom_message": rule.get("custom_message", ""),
-                                            "channel": rule.get("alert_channel", "TELEGRAM")
-                                        }}, timeout=3, verify=False)
-                                    except: pass
-        except: pass
-        time.sleep(10)
-
-threading.Thread(target=watchdog_engine, daemon=True).start()
-
-class ActionHandler(BaseHTTPRequestHandler):
-    def do_POST(self):
-        try:
-            content_len = int(self.headers.get('Content-Length', 0))
-            if content_len > 0:
-                post_body = self.rfile.read(content_len)
-                payload = json.loads(post_body)
-                action = payload.get("action")
-
-                if action == "set_rule":
-                    svc = payload.get("service")
-                    if svc not in WATCHLIST: WATCHLIST.append(svc)
-
-                    WATCHDOG_RULES[svc] = {{
-                        "auto_start": payload.get("auto_start", True),
-                        "max_retries": payload.get("max_retries", 3),
-                        "retries": payload.get("max_retries", 3),
-                        "cpu_alert_threshold": payload.get("cpu_alert_threshold", 0),
-                        "maintenance_until": payload.get("maintenance_until", 0),
-                        "alert_channel": payload.get("alert_channel", "TELEGRAM"),
-                        "custom_message": payload.get("custom_message", ""),
-                        "is_recovering": False,
-                        "last_cpu_alert": 0
-                    }}
-                elif action == "maintenance":
-                    svc = payload.get("service")
-                    hrs = payload.get("hours", 0)
-                    if svc in WATCHDOG_RULES:
-                        WATCHDOG_RULES[svc]["maintenance_until"] = time.time() + (hrs * 3600)
-        except: pass
-        self.send_response(200)
-        self.end_headers()
-    def log_message(self, format, *args): pass
-
-threading.Thread(target=lambda: HTTPServer(('0.0.0.0', 5000), ActionHandler).serve_forever(), daemon=True).start()
-
-while True:
-    try:
-        ram = psutil.virtual_memory()
-        up_sec = int(time.time() - STATIC_BOOT_TIME)
-        uptime_str = f"{{up_sec // 86400}}d {{(up_sec % 86400) // 3600}}h {{(up_sec % 3600) // 60}}m"
-
-        data = {{
-            "node_id": NODE_ID, "os_type": "Linux", "hostname": socket.gethostname(),
-            "cpu_usage": psutil.cpu_percent(interval=None), "ram_usage": ram.percent,
-            "disk_usage": psutil.disk_usage('/').percent,
-            "uptime": uptime_str
-        }}
-
-        res = http_session.post("{master_heartbeat}", json=data, timeout=5, verify=False)
-        if res.status_code == 200:
-            resp = res.json()
-            if resp.get("status") == "terminate":
-                os.system("sudo rm -f /etc/systemd/system/server-doctor-agent.service /opt/server-doctor/agent.py && sudo systemctl daemon-reload && sudo systemctl disable server-doctor-agent --now")
-                os._exit(0)
-
-            for cmd in resp.get("commands", []):
-                action = cmd.get("action")
-                payload = cmd.get("payload", {{}})
-                cmd_id = cmd.get("cmd_id")
-                result_out = ""
-
-                if action == "reboot":
-                    subprocess.Popen("sleep 3 && sudo reboot", shell=True)
-                    result_out = "Linux Server Rebooting..."
-                elif action == "poweroff":
-                    subprocess.Popen("sleep 3 && sudo poweroff", shell=True)
-                    result_out = "Linux Server Powering Off..."
-                elif action == "scan_services":
-                    svcs = list(set(WATCHLIST + list(WATCHDOG_RULES.keys())))
-                    info = get_systemctl_info(svcs)
-                    found = []
-                    for s in svcs:
-                        d = info.get(s, {{}})
-                        if d.get("LoadState") not in ("not-found", "masked"):
-                            pid = int(d.get("MainPID", "0"))
-                            rule = WATCHDOG_RULES.get(s, {{}})
-
-                            found.append({{
-                                "name": s, "status": d.get("ActiveState"), "cpu": get_cpu_by_pid(s, pid),
-                                "auto_start": rule.get("auto_start", False),
-                                "max_retries": rule.get("max_retries", -1),
-                                "retries": rule.get("retries", 0),
-                                "cpu_alert_threshold": rule.get("cpu_alert_threshold", 0),
-                                "in_maintenance": rule.get("maintenance_until", 0) > time.time(),
-                                "alert_channel": rule.get("alert_channel", "TELEGRAM"),
-                                "custom_message": rule.get("custom_message", "")
-                            }})
-                    result_out = json.dumps(found)
-                elif action == "service_action":
-                    c = payload.get("command", "")
-                    s = payload.get("service", "")
-                    if c in ["start", "stop", "restart"]: subprocess.run(["sudo", "systemctl", c, s])
-                    result_out = f"Service {{c}} triggered for {{s}}."
-                elif action == "fetch_logs":
-                    s = payload.get("service", "")
-                    c = subprocess.run(f"sudo journalctl -u {{s}} -n 50 --no-pager -q", shell=True, capture_output=True, text=True, timeout=5)
-                    result_out = c.stdout if c.stdout else "No logs found."
-
-                if cmd_id:
-                    http_session.post("{master_result_api}", json={{"cmd_id": cmd_id, "result": result_out}}, timeout=10, verify=False)
-    except: pass
-    time.sleep(4)
-PY_EOF
-
-echo "🚀 [6/6] Registering Systemd Service..."
-sudo cat << 'SVC_EOF' > /etc/systemd/system/server-doctor-agent.service
-[Unit]
-Description=Server Doctor Agent
-After=network.target
-[Service]
-ExecStart=/opt/server-doctor/venv/bin/python3 /opt/server-doctor/agent.py
-Restart=always
-User=root
-CPUQuota=15%
-MemoryMax=250M
-MemorySwapMax=0
-[Install]
-WantedBy=multi-user.target
-SVC_EOF
-
-sudo systemctl daemon-reload; sudo systemctl enable server-doctor-agent; sudo systemctl restart server-doctor-agent
-echo "✅ Linux Enterprise Agent Connected."
-"""
+    
+    _lin_tpl = _load_template("linux_agent.sh")
+    script = _lin_tpl.replace("{{MASTER_URL_BASE}}", master_url_base)
+    script = script.replace("{{INSTALL_ID}}", install_id)
+    script = script.replace("{{ENROLL_CODE}}", code)
+    script = script.replace("{{SECURE_TOKEN}}", token)
+    script = script.replace("{{AGENT_VERSION}}", AGENT_VERSION)
+    script = script.replace("{{MASTER_ALERT_API}}", f"{master_url_base}/api/v1/watchdog/alert")
+    script = script.replace("{{MASTER_HEARTBEAT}}", f"{master_url_base}/api/v1/agent/heartbeat")
+    script = script.replace("{{MASTER_RESULT_API}}", f"{master_url_base}/api/v1/agent/command_result")
+    return script
 
 # =====================================================================
-# 2. WINDOWS INSTALLER (Smart Enterprise Agent)
+# 2. RAW WINDOWS TEMPLATE (No Python Format Execution - Zero Bug Guarantee)
 # =====================================================================
+WINDOWS_AGENT_TEMPLATE = _load_template("windows_agent.ps1")
+
+def _validate_powershell_template(template: str, name: str) -> None:
+    """Fail-fast guard: toote hue PowerShell template ko serve hi mat karo.
+    Pakadta hai: compressed params (-Param$var), in$var, same-line here-string,
+    LaTeX artifacts, escaped percent. Future patches ka safety net."""
+    issues = []
+    for m in re.finditer(r'-[A-Za-z]+\$[A-Za-z_]', template):
+        issues.append("compressed param '%s'" % m.group(0))
+    for m in re.finditer(r'\bin\$[A-Za-z_]', template):
+        issues.append("missing space in '%s'" % m.group(0))
+    if re.search(r"=\s*@'\S", template):
+        issues.append("here-string content on same line as @' header")
+    if "\\vert{}" in template:
+        issues.append("LaTeX \\vert{} artifact")
+    if "\\%" in template:
+        issues.append("escaped percent \\%")
+    if issues:
+        raise RuntimeError("Template '%s' FAILED validation: %s" % (name, "; ".join(issues[:10])))
+
+_validate_powershell_template(WINDOWS_AGENT_TEMPLATE, "WINDOWS_AGENT_TEMPLATE")
+
+
+@router.get("/verify/{install_id}")
+async def verify_install(install_id: str):
+    """Backend-authoritative install verification: 200 only if this install_id
+    has heartbeated (row in installs). Installer polls this instead of scraping logs."""
+    from fastapi.responses import JSONResponse
+    try:
+        _db = get_db()
+        _row = _db.execute("SELECT status FROM installs WHERE install_id=?", (install_id,)).fetchone()
+        _db.close()
+        if _row and _row[0] == "active":
+            return {"verified": True, "status": "active"}
+        if _row:
+            return JSONResponse({"verified": False, "status": _row[0]}, status_code=202)
+        return JSONResponse({"verified": False, "status": "pending"}, status_code=404)
+    except Exception as e:
+        return JSONResponse({"verified": False, "error": str(e)}, status_code=500)
+
+
 @router.get("/install.ps1", response_class=PlainTextResponse)
-async def windows_installer(request: Request, token: str = "DEFAULT_SECURE_TOKEN"):
+async def windows_installer(request: Request, token: str = "", code: str = ""):
+    # Validate code only — it is atomically consumed by /enroll, NOT at download (Bug 1 fix)
+    _code_ok = False
+    if code:
+        try:
+            _db = get_db()
+            _row = _db.execute("SELECT expires_at, used_at FROM enrollment_codes WHERE code=?", (code,)).fetchone()
+            _db.close()
+            if _row and not _row[1]:
+                import datetime as _dt
+                if _row[0] > _dt.datetime.now().isoformat():
+                    _code_ok = True
+        except Exception:
+            pass
+    if not _code_ok and not _valid_installer_token(token):
+        return PlainTextResponse("ERROR: Invalid or missing installer token.", status_code=403)
+    _is_upg = request.query_params.get("upgrade", "") == "1"
+    _cap_ok, _used_n, _max_n = _license_has_capacity()
+    if not _cap_ok and not _is_upg:
+        return PlainTextResponse(f"ERROR: License limit reached ({_used_n}/{_max_n} nodes active). Delete a node or upgrade license.", status_code=403)
     master_url_base = _get_master_url(request)
-    master_heartbeat = f"{master_url_base}/api/v1/agent/heartbeat"
-    master_result_api = f"{master_url_base}/api/v1/agent/command_result"
-    master_alert_api = f"{master_url_base}/api/v1/watchdog/alert"
-
-    return f"""<# Server Doctor V3.5 Enterprise Windows Agent Installer #>
-$ErrorActionPreference = "SilentlyContinue"
-
-# 🟢 LEGACY OS SUPPORT: Force TLS 1.2 for older Windows Servers (2012 R2, 2016)
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-
-$MASTER_URL = "{master_url_base}"
-$NODE_ID = "NODE-WIN-" + $env:COMPUTERNAME
-
-$InstallDir = "C:\\ServerDoctor"
-if (!(Test-Path $InstallDir)) {{ New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null }}
-
-$ScriptPath = "$InstallDir\\agent.ps1"
-$AgentLogic = @"
-`$ErrorActionPreference = 'SilentlyContinue'
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-
-`$MASTER_HB = '{master_heartbeat}'
-`$MASTER_RES = '{master_result_api}'
-`$MASTER_ALERT = '{master_alert_api}'
-`$NODE_ID = '$NODE_ID'
-`$WATCHLIST = @('Spooler', 'W3SVC', 'MSSQLSERVER', 'TermService')
-`$WATCHDOG_RULES = @{{}}
-
-# 🟢 HARDWARE CACHING: Prevent WMI CPU spikes by calculating static data only once
-`$CompSys = Get-WmiObject Win32_OperatingSystem
-`$TotalRam = `$CompSys.TotalVisibleMemorySize
-`$Disk = Get-WmiObject Win32_LogicalDisk -Filter "DeviceID='C:'"
-`$TotalDiskSize = `$Disk.Size
-
-while (`$true) {{
-    try {{
-        foreach (`$svc in `$WATCHDOG_RULES.Keys) {{
-            `$rule = `$WATCHDOG_RULES[`$svc]
-            `$service = Get-Service -Name `$svc -ErrorAction SilentlyContinue
-            if (`$service) {{
-                if (`$service.Status -ne 'Running') {{
-                    if (`$rule.auto_start -and `$rule.retries -gt 0 -and (-not `$rule.in_maintenance)) {{
-                        `$crashLogs = Get-EventLog -LogName System -Newest 10 -Message "*`$svc*" -ErrorAction SilentlyContinue | Select-Object TimeGenerated, Message | Out-String
-                        Start-Service -Name `$svc -ErrorAction SilentlyContinue
-                        `$rule.retries -= 1
-                        `$rule.is_recovering = `$true
-
-                        `$alertPayload = @{{
-                            node_id = `$NODE_ID; service = `$svc; type = "CRASH_RESTART";
-                            message = "Service `$svc crashed. Auto-restarting. Retries left: $(`$rule.retries)";
-                            deep_logs = `$crashLogs; custom_message = `$rule.custom_message; channel = `$rule.alert_channel
-                        }} | ConvertTo-Json -Compress
-                        Invoke-RestMethod -Uri `$MASTER_ALERT -Method Post -Body `$alertPayload -ContentType "application/json" -TimeoutSec 3
-                    }}
-                }} elseif (`$service.Status -eq 'Running') {{
-                    if (`$rule.is_recovering) {{
-                        `$rule.is_recovering = `$false
-                        `$alertPayload = @{{
-                            node_id = `$NODE_ID; service = `$svc; type = "RECOVERY_SUCCESS";
-                            message = "Service `$svc has successfully recovered and is now running stably.";
-                            custom_message = `$rule.custom_message; channel = `$rule.alert_channel
-                        }} | ConvertTo-Json -Compress
-                        Invoke-RestMethod -Uri `$MASTER_ALERT -Method Post -Body `$alertPayload -ContentType "application/json" -TimeoutSec 3
-                    }}
-                }}
-            }}
-        }}
-
-        `$CpuLoad = (Get-WmiObject Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average
-        
-        # Using cached hardware stats for zero-load operation
-        `$CompSysLive = Get-WmiObject Win32_OperatingSystem
-        `$RamUsage = [math]::Round(((`$TotalRam - `$CompSysLive.FreePhysicalMemory) / `$TotalRam) * 100, 1)
-        
-        `$DiskLive = Get-WmiObject Win32_LogicalDisk -Filter "DeviceID='C:'"
-        `$DiskUsage = [math]::Round(((`$TotalDiskSize - `$DiskLive.FreeSpace) / `$TotalDiskSize) * 100, 1)
-
-        `$BootTime = (Get-WmiObject Win32_OperatingSystem).LastBootUpTime
-        `$UptimeDate = [Management.ManagementDateTimeConverter]::ToDateTime(`$BootTime)
-        `$TimeSpan = (Get-Date) - `$UptimeDate
-        `$UptimeStr = "$(`$TimeSpan.Days)d $(`$TimeSpan.Hours)h $(`$TimeSpan.Minutes)m"
-
-        `$Payload = @{{
-            node_id = `$NODE_ID; os_type = "Windows"; hostname = `$env:COMPUTERNAME;
-            cpu_usage = `$CpuLoad; ram_usage = `$RamUsage; disk_usage = `$DiskUsage;
-            uptime = `$UptimeStr
-        }} | ConvertTo-Json -Compress
-
-        `$Response = Invoke-RestMethod -Uri `$MASTER_HB -Method Post -Body `$Payload -ContentType "application/json" -TimeoutSec 5
-
-        if (`$Response.status -eq 'terminate') {{
-            Unregister-ScheduledTask -TaskName "ServerDoctorAgent" -Confirm:`$false
-            Remove-Item -Path "`$InstallDir" -Recurse -Force
-            exit
-        }}
-
-        if (`$Response.commands) {{
-            foreach (`$cmd in `$Response.commands) {{
-                `$action = `$cmd.action
-                `$cmd_id = `$cmd.cmd_id
-                `$result_out = ""
-
-                if (`$action -eq "reboot") {{
-                    `$result_out = "Windows Server Rebooting..."
-                    Restart-Computer -Force
-                }} elseif (`$action -eq "poweroff") {{
-                    `$result_out = "Windows Server Shutting Down..."
-                    Stop-Computer -Force
-                }} elseif (`$action -eq "set_rule") {{
-                    `$svc = `$cmd.payload.service
-                    `$ch = if (`$cmd.payload.alert_channel) {{ `$cmd.payload.alert_channel }} else {{ "TELEGRAM" }}
-                    `$msg = if (`$cmd.payload.custom_message) {{ `$cmd.payload.custom_message }} else {{ "" }}
-
-                    `$WATCHDOG_RULES[`$svc] = @{{
-                        auto_start = `$cmd.payload.auto_start
-                        max_retries = `$cmd.payload.max_retries
-                        retries = `$cmd.payload.max_retries
-                        cpu_alert_threshold = `$cmd.payload.cpu_alert_threshold
-                        in_maintenance = `$false
-                        alert_channel = `$ch
-                        custom_message = `$msg
-                        is_recovering = `$false
-                    }}
-                    `$result_out = "Rule applied for `$svc"
-                }} elseif (`$action -eq "scan_services") {{
-                    `$Found = @()
-                    foreach (`$svc in `$WATCHLIST) {{
-                        `$service = Get-Service -Name `$svc -ErrorAction SilentlyContinue
-                        if (`$service) {{
-                            `$status = if (`$service.Status -eq 'Running') {{ 'active' }} else {{ 'inactive' }}
-                            `$rule = `$WATCHDOG_RULES[`$svc]
-                            if (-not `$rule) {{ `$rule = @{{ auto_start = `$false; max_retries = -1; retries = 0; cpu_alert_threshold = 0; alert_channel = "TELEGRAM"; custom_message = "" }} }}
-
-                            `$Found += @{{
-                                name = `$svc; status = `$status; cpu = 0;
-                                auto_start = `$rule.auto_start; max_retries = `$rule.max_retries;
-                                retries = `$rule.retries; cpu_alert_threshold = `$rule.cpu_alert_threshold;
-                                in_maintenance = `$rule.in_maintenance;
-                                alert_channel = `$rule.alert_channel; custom_message = `$rule.custom_message
-                            }}
-                        }}
-                    }}
-                    `$result_out = `$Found | ConvertTo-Json -Compress
-                }} elseif (`$action -eq "service_action") {{
-                    `$c = `$cmd.payload.command
-                    `$s = `$cmd.payload.service
-                    if (`$c -eq "start") {{ Start-Service -Name `$s }}
-                    if (`$c -eq "stop") {{ Stop-Service -Name `$s }}
-                    if (`$c -eq "restart") {{ Restart-Service -Name `$s }}
-                    `$result_out = "Windows Executed `$c on `$s"
-                }} elseif (`$action -eq "fetch_logs") {{
-                    `$s = `$cmd.payload.service
-                    `$logs = Get-EventLog -LogName System -Newest 50 -Message "*`$s*" -ErrorAction SilentlyContinue | Select-Object TimeGenerated, Message | Out-String
-                    `$result_out = if (`$logs.Trim() -ne "") {{ `$logs }} else {{ "No Windows logs found for `$s" }}
-                }}
-
-                if (`$cmd_id) {{
-                    Invoke-RestMethod -Uri `$MASTER_RES -Method Post -Body (@{{cmd_id=`$cmd_id; result=`$result_out}} | ConvertTo-Json -Compress) -ContentType "application/json" -TimeoutSec 10
-                }}
-            }}
-        }}
-    }} catch {{ }}
-    Start-Sleep -Seconds 4
-}}
-"@
-
-Set-Content -Path $ScriptPath -Value $AgentLogic -Force
-$TaskName = "ServerDoctorAgent"
-$Action = New-ScheduledTaskAction -Execute "PowerShell.exe" -Argument "-WindowStyle Hidden -ExecutionPolicy Bypass -File `"$ScriptPath`""
-$Trigger = New-ScheduledTaskTrigger -AtStartup
-$Principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
-
-Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Principal $Principal -Force | Out-Null
-Start-ScheduledTask -TaskName $TaskName
-Write-Host "✅ Windows Enterprise Agent Connected." -ForegroundColor Green
-"""
+    # Unique install ID per download; revoked on node deletion
+    install_id = uuid.uuid4().hex[:16]
+    try:
+        _db = get_db()
+        _db.execute("INSERT INTO install_ids (install_id, created_at, token_used) VALUES (?, ?, ?)",
+                    (install_id, _token_now_str(), token[:8]))
+        _db.commit(); _db.close()
+    except: pass
+    
+    # Q4 (Claude): fresh load per request - no stale import-time cache
+    _win_tpl = _load_template("windows_agent.ps1")
+    _validate_powershell_template(_win_tpl, "windows_agent.ps1")
+    script = _win_tpl.replace("{{MASTER_URL_BASE}}", master_url_base)
+    script = script.replace("{{MASTER_HEARTBEAT}}", f"{master_url_base}/api/v1/agent/heartbeat")
+    script = script.replace("{{INSTALL_ID}}", install_id)
+    script = script.replace("{{ENROLL_CODE}}", code)
+    script = script.replace("{{MASTER_RESULT}}", f"{master_url_base}/api/v1/agent/command_result")
+    script = script.replace("{{MASTER_ALERT_URL}}", f"{master_url_base}/api/v1/watchdog/alert")
+    script = script.replace("{{SECURE_TOKEN}}", token)
+    script = script.replace("{{AGENT_VERSION}}", AGENT_VERSION)
+    return script

@@ -1,4 +1,4 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 import requests
 import sqlite3
 import json
@@ -6,6 +6,7 @@ import smtplib
 from email.mime.text import MIMEText
 import aiosqlite
 import os
+from app.core.auth import require_permission
 
 router = APIRouter(prefix="/api/v1/settings", tags=["System Configuration"])
 
@@ -31,15 +32,15 @@ def get_db():
     return conn
 
 @router.get("/integrations")
-async def get_integrations():
+async def get_integrations(_auth = Depends(require_permission("settings"))):
     conn = get_db()
-    cur = conn.execute("SELECT channel, config FROM system_settings")
+    cur = conn.execute("SELECT channel, config FROM system_settings WHERE channel != 'agent_token'")
     rows = cur.fetchall()
     conn.close()
     return [{**json.loads(row[1]), "channel": row[0]} for row in rows]
 
 @router.post("/integrations")
-async def save_integration(payload: dict):
+async def save_integration(payload: dict, _auth = Depends(require_permission("settings"))):
     conn = get_db()
     conn.execute("INSERT OR REPLACE INTO system_settings (channel, config) VALUES (?, ?)", (payload.get("channel"), json.dumps(payload)))
     conn.commit()
@@ -47,7 +48,7 @@ async def save_integration(payload: dict):
     return {"status": "success"}
 
 @router.post("/integrations/test")
-async def test_integration(payload: dict):
+async def test_integration(payload: dict, _auth = Depends(require_permission("settings"))):
     channel = payload.get("channel")
 
     if channel == "telegram":

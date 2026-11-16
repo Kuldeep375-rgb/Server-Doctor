@@ -3,7 +3,7 @@ import { BrainCircuit, TrendingUp, LineChart, Sparkles, Server, ShieldCheck, Ale
 import { Badge } from "@/components/ui/badge";
 import axios from "axios";
 
-const API_BASE = "http://192.168.56.20:8001";
+const API_BASE = `${window.location.protocol}//${window.location.hostname}:8001`;
 
 export default function Analytics() {
   const [fleetRisk, setFleetRisk] = useState<any>(null);

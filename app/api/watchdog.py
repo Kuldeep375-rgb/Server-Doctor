@@ -1,19 +1,27 @@
 import os
 import asyncio
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends
 from datetime import datetime
 from app.core.state import REALTIME_NODES
 from app.api.settings import get_db
 from app.core.db import save_incident
+from app.core.auth import require_permission
 import sqlite3
 import requests
 import json
 import threading
 from app.api.nodes import SERVICE_CACHE
+from app.api.installers import get_valid_agent_tokens
 
 router = APIRouter(prefix="/api/v1/watchdog", tags=["Auto-Healing Watchdog"])
 
 TELEMETRY_LOG_FILE = "/root/server-doctor/telemetry.log"
+
+def _send_agent_post(url, payload):
+    try:
+        requests.post(url, json=payload, timeout=3)
+    except Exception:
+        pass
 
 def auto_migrate_rules():
     try:
@@ -45,7 +53,7 @@ def append_telemetry_log(node_name, service, alert_type, message):
     except: pass
 
 @router.delete("/resource-rule/{rule_id}")
-async def delete_resource_rule(rule_id: int):
+async def delete_resource_rule(rule_id: int, _auth = Depends(require_permission("servers_control"))):
     try:
         conn = get_db()
         conn.execute("DELETE FROM resource_rules WHERE id = ?", (rule_id,))
@@ -57,7 +65,7 @@ async def delete_resource_rule(rule_id: int):
         return {"status": "error"}
 
 @router.put("/resource-rule/{rule_id}")
-async def update_resource_rule(rule_id: int, payload: dict):
+async def update_resource_rule(rule_id: int, payload: dict, _auth = Depends(require_permission("servers_control"))):
     auto_migrate_rules()
     try:
         conn = get_db()
@@ -104,7 +112,7 @@ async def telemetry_stream(websocket: WebSocket):
     except Exception as e: pass
 
 @router.post("/deploy-global")
-async def deploy_global_rule(payload: dict):
+async def deploy_global_rule(payload: dict, _auth = Depends(require_permission("servers_control"))):
     node_ids = payload.get("node_ids", [])
     if not isinstance(node_ids, list): node_ids = [node_ids]
     service_name = payload.get("service_name", "").strip().lower()
@@ -142,17 +150,31 @@ async def deploy_global_rule(payload: dict):
     target_nodes = list(REALTIME_NODES.keys()) if is_global else node_ids
 
     def broadcast_to_fleet():
+        import uuid as _w_uuid
         for n_id in target_nodes:
             node = REALTIME_NODES.get(n_id)
             if node and node.get("is_online"):
+                rule_payload = {
+                    "service": service_name, "auto_start": is_auto_start,
+                    "max_retries": max_retries if is_auto_start else -1, "cpu_alert_threshold": payload.get("cpu_alert_threshold", 0),
+                    "fallback": "HALT_ALERT", "alert_channel": alert_channel, "custom_message": payload.get("custom_message", "")
+                }
                 try:
-                    agent_payload = {
-                        "action": "set_rule", "service": service_name, "auto_start": is_auto_start,
-                        "max_retries": max_retries if is_auto_start else -1, "cpu_alert_threshold": payload.get("cpu_alert_threshold", 0),
-                        "fallback": "HALT_ALERT", "alert_channel": alert_channel, "custom_message": payload.get("custom_message", "")
-                    }
-                    requests.post(f"http://{node.get('ip_address')}:5000/", json=agent_payload, timeout=2)
-                except: pass
+                    _qconn = get_db()
+                    _qconn.execute(
+                        "INSERT INTO command_queue (cmd_id, node_id, action, payload, status, install_id) VALUES (?, ?, 'set_rule', ?, 'PENDING', ?)",
+                        (str(_w_uuid.uuid4()), n_id, json.dumps(rule_payload), node.get("install_id"))
+                    )
+                    _qconn.commit()
+                    _qconn.close()
+                except Exception:
+                    pass
+                if "win" not in str(node.get("os_type", "")).lower():
+                    try:
+                        _atk = get_valid_agent_tokens()
+                        requests.post(f"http://{node.get('ip_address')}:5000/", json={"action": "set_rule", **rule_payload, "agent_tokens": _atk}, timeout=2)
+                    except Exception:
+                        pass
 
     threading.Thread(target=broadcast_to_fleet, daemon=True).start()
 
@@ -207,6 +229,30 @@ async def receive_agent_alert(payload: dict):
     if node_id in SERVICE_CACHE:
         del SERVICE_CACHE[node_id]
 
+    # Sync watchdog auto-heal state to Page 3 service_catalog and service_events
+    try:
+        import time as _wt
+        _wconn = get_db()
+        _wnow = int(_wt.time())
+        if alert_type in ("RECOVERY_SUCCESS", "CRASH_RESTART"):
+            _wconn.execute(
+                "UPDATE service_catalog SET status='running', last_seen=? WHERE node_id=? AND LOWER(service_name)=LOWER(?)",
+                (_wnow, node_id, service)
+            )
+        elif alert_type == "WATCHDOG_HALTED":
+            _wconn.execute(
+                "UPDATE service_catalog SET status='failed', last_seen=? WHERE node_id=? AND LOWER(service_name)=LOWER(?)",
+                (_wnow, node_id, service)
+            )
+        _wconn.execute(
+            "INSERT INTO service_events (ts, node_id, service, type, actor, details) VALUES (?,?,?,?,?,?)",
+            (_wnow, node_id, service, "auto_heal", "watchdog", json.dumps({"event": alert_type, "message": initial_message[:200]}))
+        )
+        _wconn.commit()
+        _wconn.close()
+    except Exception:
+        pass
+
     if alert_channel == "NONE": return {"status": "logged_silently"}
 
     from app.api.receiver import queue_alert
@@ -228,14 +274,31 @@ async def receive_agent_alert(payload: dict):
     return {"status": "alert_sent"}
 
 @router.post("/toggle")
-async def toggle_rule(payload: dict):
+async def toggle_rule(payload: dict, _auth = Depends(require_permission("servers_control"))):
     node_id = payload.get("node_id")
     service_name = payload.get("service_name")
     auto_start = payload.get("auto_start", False)
     node = REALTIME_NODES.get(node_id)
     if not node or not node.get("is_online"): return {"status": "error"}
     try:
-        requests.post(f"http://{node.get('ip_address')}:5000/", json={"action": "set_rule", "service": service_name, "auto_start": auto_start}, timeout=3)
+        import uuid as _w_uuid2
+        _rule_p = {"service": service_name, "auto_start": auto_start, "max_retries": 3 if auto_start else -1, "cpu_alert_threshold": 0}
+        try:
+            _qc2 = get_db()
+            _qc2.execute(
+                "INSERT INTO command_queue (cmd_id, node_id, action, payload, status, install_id) VALUES (?, ?, 'set_rule', ?, 'PENDING', ?)",
+                (str(_w_uuid2.uuid4()), node_id, json.dumps(_rule_p), node.get("install_id"))
+            )
+            _qc2.commit()
+            _qc2.close()
+        except Exception:
+            pass
+        if "win" not in str(node.get("os_type", "")).lower():
+            try:
+                _atk2 = get_valid_agent_tokens()
+                asyncio.create_task(asyncio.to_thread(_send_agent_post, f"http://{node.get('ip_address')}:5000/", {"action": "set_rule", "service": service_name, "auto_start": auto_start, "agent_tokens": _atk2}))
+            except Exception:
+                pass
         action_str = "Enabled" if auto_start else "Disabled"
         
         # 🟢 TITANIUM FIX: Show which node was targeted
@@ -249,16 +312,32 @@ async def toggle_rule(payload: dict):
     except: return {"status": "error"}
 
 @router.post("/maintenance")
-async def set_maintenance(payload: dict):
+async def set_maintenance(payload: dict, _auth = Depends(require_permission("servers_control"))):
     node_id = payload.get("node_id")
     service_name = payload.get("service_name")
     hours = payload.get("hours", 0)
     node = REALTIME_NODES.get(node_id)
     if not node or not node.get("is_online"): return {"status": "error"}
     try:
-        requests.post(f"http://{node.get('ip_address')}:5000/", json={"action": "maintenance", "service": service_name, "hours": hours}, timeout=3)
-        
-        # 🟢 TITANIUM FIX: Show which node was targeted
+        import uuid as _w_uuid3
+        _maint_p = {"service": service_name, "hours": hours}
+        try:
+            _qc3 = get_db()
+            _qc3.execute(
+                "INSERT INTO command_queue (cmd_id, node_id, action, payload, status, install_id) VALUES (?, ?, 'maintenance', ?, 'PENDING', ?)",
+                (str(_w_uuid3.uuid4()), node_id, json.dumps(_maint_p), node.get("install_id"))
+            )
+            _qc3.commit()
+            _qc3.close()
+        except Exception:
+            pass
+        if "win" not in str(node.get("os_type", "")).lower():
+            try:
+                _atk3 = get_valid_agent_tokens()
+                asyncio.create_task(asyncio.to_thread(_send_agent_post, f"http://{node.get('ip_address')}:5000/", {"action": "maintenance", "service": service_name, "hours": hours, "agent_tokens": _atk3}))
+            except Exception:
+                pass
+
         if hours > 0: append_telemetry_log(f"Admin -> {node.get('hostname')}", service_name, "AUDIT", f"Muted alerts (Maintenance) for {hours} hr(s).")
         else: append_telemetry_log(f"Admin -> {node.get('hostname')}", service_name, "AUDIT", f"Resumed Watchdog monitoring.")
 
@@ -281,7 +360,7 @@ async def get_recovery_history():
     except: return []
 
 @router.post("/resource-rule")
-async def create_resource_rule(payload: dict):
+async def create_resource_rule(payload: dict, _auth = Depends(require_permission("servers_control"))):
     auto_migrate_rules()
     try:
         conn = get_db()
@@ -294,7 +373,7 @@ async def create_resource_rule(payload: dict):
     except Exception as e: return {"status": "error"}
 
 @router.get("/resource-rules")
-async def get_resource_rules():
+async def get_resource_rules(_auth = Depends(require_permission("servers"))):
     auto_migrate_rules()
     try:
         conn = get_db()
