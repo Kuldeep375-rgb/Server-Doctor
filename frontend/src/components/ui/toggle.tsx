@@ -14,8 +14,8 @@ const toggleVariants = cva(
   {
     variants: {
       variant: {
-        default: "bg-transparent text-slate-400 hover:bg-blue-500/5 hover:text-blue-400 data-[state=on]:bg-blue-500/10 data-[state=on]:text-blue-400 data-[state=on]:shadow-[0_0_10px_rgba(59,130,246,0.15)]",
-        outline: "border border-slate-800 bg-transparent hover:bg-blue-500/5 hover:text-blue-400 data-[state=on]:border-blue-500/50 data-[state=on]:bg-blue-500/10 data-[state=on]:text-blue-400",
+        default: "bg-transparent text-slate-600 dark:text-slate-400 hover:bg-blue-500/5 hover:text-blue-700 data-[state=on]:bg-blue-500/10 data-[state=on]:text-blue-700 data-[state=on]:shadow-[0_0_10px_rgba(59,130,246,0.15)]",
+        outline: "border border-slate-200 dark:border-slate-800 bg-transparent hover:bg-blue-500/5 hover:text-blue-700 dark:hover:text-blue-400 data-[state=on]:border-blue-500/50 data-[state=on]:bg-blue-500/10 data-[state=on]:text-blue-700 dark:data-[state=on]:text-blue-400",
       },
       size: {
         default: "h-10 px-3",

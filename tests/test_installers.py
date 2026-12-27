@@ -8,9 +8,13 @@ Ye test har template change ke baad chalao. Koi bhi template bug
 Chalane ke liye: python3 tests/test_installers.py
 """
 import ast
+import os
 import re
 import sys
-sys.path.insert(0, '/root/server-doctor')
+# Phase 1 (2026-11-16): repo-relative path so the tests run from a clean
+# checkout. The old hardcoded '/root/server-doctor' path only worked on
+# the Master machine.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.api.installers import LINUX_AGENT_TEMPLATE, WINDOWS_AGENT_TEMPLATE
 
@@ -23,6 +27,7 @@ DUMMY = {
     "{{MASTER_RESULT_API}}": "http://192.168.56.20:8001/api/v1/agent/command_result",
     "{{MASTER_RESULT}}": "http://192.168.56.20:8001/api/v1/agent/command_result",
     "{{MASTER_ALERT_URL}}": "http://192.168.56.20:8001/api/v1/watchdog/alert",
+    "{{MASTER_POLL}}": "http://192.168.56.20:8001/api/v1/agent/poll",
     "{{INSTALL_ID}}": "TESTINSTALLID1234",
     "{{ENROLL_CODE}}": "TESTCODE123",
 }
@@ -84,12 +89,28 @@ def test_windows_known_bad_patterns():
         assert not found, f"Bad pattern found: {desc} -> {found[:3]}"
     print("✅ Windows known-bad patterns: none found")
 
-def test_port5000_auth():
-    """Linux agent ka port 5000 auth check hona chahiye"""
+def test_rotate_secret_handler():
+    """Roadmap Phase 0: both agents handle the migration command —
+    store the issued per-agent secret in config and confirm with
+    SECRET_STORED, so the master can activate the migration."""
+    for name, tmpl in [("Linux", LINUX_AGENT_TEMPLATE), ("Windows", WINDOWS_AGENT_TEMPLATE)]:
+        rendered = render(tmpl)
+        assert "rotate_secret" in rendered, f"{name}: rotate_secret handler missing!"
+        assert "SECRET_STORED" in rendered, f"{name}: SECRET_STORED confirmation missing!"
+    print("✅ rotate_secret handler present in both agents")
+
+def test_port5000_closed():
+    """Roadmap Phase 0 (2026-11-17): the Linux agent local port is
+    CLOSED. No listener, no ActionHandler, no agent_tokens push
+    payload. set_rule/maintenance arrive over the authenticated
+    heartbeat command channel instead (both templates handle them
+    there). The transient ACME challenge server (port 80, one token
+    path, auto-stops) is unrelated and stays."""
     rendered = render(LINUX_AGENT_TEMPLATE)
-    assert 'agent_tokens' in rendered, "Port 5000 auth missing!"
-    assert '403' in rendered, "403 response missing in auth check!"
-    print("✅ Port 5000 auth present")
+    assert "ActionHandler" not in rendered, "Port 5000 handler still present!"
+    assert "agent_tokens" not in rendered, "Port 5000 push payload still present!"
+    assert "HTTPServer(('0.0.0.0'" not in rendered, "Port 5000 listener still present!"
+    print("✅ Port 5000 closed (no listener, no handler, no push payload)")
 
 def test_install_id():
     """Har template me INSTALL_ID hona chahiye"""
@@ -112,7 +133,8 @@ if __name__ == "__main__":
         test_linux_python_syntax,
         test_windows_here_string,
         test_windows_known_bad_patterns,
-        test_port5000_auth,
+        test_port5000_closed,
+        test_rotate_secret_handler,
         test_verify_tls,
         test_install_id,
     ]

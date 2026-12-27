@@ -1,43 +1,157 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/*
+ * Server Doctor — design tokens (Batch 2, light-theme fix).
+ * ONE token set per theme; every semantic Tailwind colour (background,
+ * foreground, card, popover, primary, secondary, muted, accent,
+ * destructive, success, warning, border, input, ring, sidebar, chart)
+ * resolves through these variables in BOTH themes. Pages use paired
+ * light/dark utilities; the dark values reproduce the previous dark
+ * look exactly (#020617 app background, #0B1120 cards).
+ *
+ * Round 2 (2026-11-18, theme-fix): the token set above is correct but the
+ * app shell never used it — Index.tsx paints the canvas with an explicit
+ * bg-slate-50 and cards are bg-white/50, so batch 2 was invisible. The
+ * shell canvas is now slate-100 (Index.tsx root div) with solid white
+ * cards, and light muted text is slate-600 (contrast 6.9:1 on slate-100;
+ * slate-500 would be 4.34:1, below AA). --background stays slate-50 on
+ * purpose: it is the elevated-surface colour (dialogs, popovers), one
+ * step lighter than the canvas, exactly the Datadog/Grafana pattern.
+ */
 @layer base {
   :root {
-    --background: 0 0% 100%; /* Pure White */
-    --foreground: 222.2 84% 4.9%;
-    --primary: 191 91% 50%;
-    --border: 214.3 31.8% 91.4%;
+    /* ---- Light theme: professional near-white (Datadog/Grafana pattern) ---- */
+    --background: 210 40% 98%; /* slate-50 app background */
+    --foreground: 222 47% 11%; /* slate-900 primary text */
+    --card: 0 0% 100%; /* white cards */
+    --card-foreground: 222 47% 11%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 222 47% 11%;
+    --primary: 193 82% 31%; /* cyan-700 — brand accent, AA on white */
+    --primary-foreground: 0 0% 100%;
+    --secondary: 210 40% 96%; /* slate-100 */
+    --secondary-foreground: 222 47% 11%;
+    --muted: 210 40% 96%;
+    --muted-foreground: 215 19% 44%; /* slate-500 darkened, 5.0:1 on white */
+    --accent: 190 100% 96%; /* cyan-50 */
+    --accent-foreground: 198 93% 32%;
+    --destructive: 0 72% 51%; /* red-600 */
+    --destructive-foreground: 0 0% 100%;
+    --success: 163 94% 24%; /* emerald-700 */
+    --success-foreground: 0 0% 100%;
+    --warning: 26 90% 37%; /* amber-700 */
+    --warning-foreground: 0 0% 100%;
+    --border: 214 32% 91%; /* slate-200 */
+    --input: 214 32% 91%;
+    --ring: 193 82% 31%;
+    --radius: 0.75rem;
+    /* Charts */
+    --chart-grid: 214 32% 91%;
+    --chart-axis: 215 16% 47%;
+    --chart-tooltip-bg: 0 0% 100%;
+    --chart-tooltip-border: 214 32% 91%;
+    --chart-tooltip-fg: 222 47% 11%;
+    /* Scrollbar */
+    --scrollbar-thumb: 203 23% 83%; /* slate-300 */
+    /* Sidebar */
+    --sidebar-background: 0 0% 100%;
+    --sidebar-foreground: 222 47% 11%;
+    --sidebar-primary: 193 82% 31%;
+    --sidebar-primary-foreground: 0 0% 100%;
+    --sidebar-accent: 190 100% 96%;
+    --sidebar-accent-foreground: 198 93% 32%;
+    --sidebar-border: 214 32% 91%;
+    --sidebar-ring: 193 82% 31%;
   }
 
   .dark {
-    --background: 222 47% 6%; /* Tera original dark color */
+    /* ---- Dark theme: previous look, preserved exactly ---- */
+    --background: 229 84% 5%; /* #020617 */
     --foreground: 210 40% 98%;
+    --card: 223 49% 8%; /* #0B1120 */
+    --card-foreground: 210 40% 98%;
+    --popover: 223 49% 8%;
+    --popover-foreground: 210 40% 98%;
+    --primary: 191 91% 50%; /* bright cyan (existing) */
+    --primary-foreground: 222 47% 4%;
+    --secondary: 217 32% 12%;
+    --secondary-foreground: 210 40% 98%;
+    --muted: 217 32% 17%;
+    --muted-foreground: 215 20% 65%; /* slate-400 */
+    --accent: 217 32% 17%;
+    --accent-foreground: 210 40% 98%;
+    --destructive: 0 84% 60%;
+    --destructive-foreground: 210 40% 98%;
+    --success: 142 71% 45%;
+    --success-foreground: 222 47% 4%;
+    --warning: 38 92% 50%;
+    --warning-foreground: 222 47% 4%;
     --border: 217 32% 17%;
+    --input: 217 32% 17%;
+    --ring: 191 91% 50%;
+    --radius: 0.75rem;
+    /* Charts */
+    --chart-grid: 217 32% 17%;
+    --chart-axis: 215 16% 47%;
+    --chart-tooltip-bg: 229 84% 5%;
+    --chart-tooltip-border: 217 32% 17%;
+    --chart-tooltip-fg: 210 40% 98%;
+    /* Scrollbar */
+    --scrollbar-thumb: 217 32% 17%;
+    /* Sidebar */
+    --sidebar-background: 229 84% 5%;
+    --sidebar-foreground: 210 40% 98%;
+    --sidebar-primary: 191 91% 50%;
+    --sidebar-primary-foreground: 222 47% 4%;
+    --sidebar-accent: 217 32% 17%;
+    --sidebar-accent-foreground: 210 40% 98%;
+    --sidebar-border: 217 32% 17%;
+    --sidebar-ring: 191 91% 50%;
   }
 }
 
 body {
-@apply bg-white dark:bg-[#020617] text-slate-900 dark:text-slate-100 antialiased transition-colors duration-300;
-  }
-/* ========================================== */
-/* 🔥 SERVER DOCTOR ENTERPRISE SCROLLBAR 🔥 */
-/* ========================================== */
+  @apply bg-background text-foreground antialiased transition-colors duration-300;
+}
+
+/* Thin themed scrollbar (used via .custom-scrollbar across the app). */
+.custom-scrollbar::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: hsl(var(--scrollbar-thumb));
+  border-radius: 10px;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--primary));
+}
+.custom-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: hsl(var(--scrollbar-thumb)) transparent;
+}
+
+/* Global scrollbar (same tokens). */
 ::-webkit-scrollbar {
-  width: 5px;  /* Ekdum patli scrollbar */
+  width: 5px;
   height: 5px;
 }
 ::-webkit-scrollbar-track {
-  background: transparent; 
+  background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #1e293b; /* Dark slate color */
+  background: hsl(var(--scrollbar-thumb));
   border-radius: 10px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #06b6d4; /* Hover pe Cyan chamkega */
+  background: hsl(var(--primary));
 }
-/* Firefox Support */
 * {
   scrollbar-width: thin;
-  scrollbar-color: #1e293b transparent;
+  scrollbar-color: hsl(var(--scrollbar-thumb)) transparent;
 }

@@ -12,8 +12,27 @@ import sys
 import os
 import asyncio
 import json
+import tempfile
 
-sys.path.insert(0, '/root/server-doctor')
+# Phase 1 (2026-11-16): repo-relative path so the tests run from a clean
+# checkout. The old hardcoded '/root/server-doctor' path only worked on
+# the Master machine.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+# Phase 1 (2026-11-16): ALL tests run ONLY against a throwaway temp DB.
+# The old code used the hardcoded live DB_PATH — test #3
+# (test_settings_excludes_agent_token) would have OVERWRITTEN the real
+# fleet agent_token row in system_settings with test data. Both DB_PATH
+# globals (app.core.db and app.api.settings, which keeps its own copy)
+# are pointed at the temp file before any test runs, and init_db() builds
+# the fresh schema there. Never point these tests at a real DB file.
+_TEMP_DIR = tempfile.mkdtemp(prefix="sd-phase1-tests-")
+_TEMP_DB = os.path.join(_TEMP_DIR, "test.db")
+import app.core.db as _db
+_db.DB_PATH = _TEMP_DB
+_db.init_db()
+import app.api.settings as _settings
+_settings.DB_PATH = _TEMP_DB
 
 def test_jwt_secret_secure():
     from app.core import auth

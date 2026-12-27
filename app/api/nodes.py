@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends
-from app.core.state import REALTIME_NODES, BANNED_NODES, LIVE_GRAPHS_CACHE, LICENSE_LIMIT
+from app.core.state import REALTIME_NODES, BANNED_NODES, LIVE_GRAPHS_CACHE
 from app.core.db import get_node_graph_data, get_node_uptime, maintenance_active
 from app.core.auth import require_permission
 from app.api.settings import get_async_db
@@ -56,49 +56,6 @@ async def log_lifecycle_event(node_id, hostname, event_type, message, status="IN
     except Exception:
         pass
 
-_last_incident_purge_ts = 0.0
-
-async def _purge_old_incidents():
-    """Auto-purge incident logs: delete older than 30 days, keep max 500 newest.
-    Runs at most once per day (guarded). Zabbix-style housekeeping."""
-    global _last_incident_purge_ts
-    now = time.time()
-    if now - _last_incident_purge_ts < 86400:
-        return
-    _last_incident_purge_ts = now
-    try:
-        conn = await get_async_db()
-        if conn is None:
-            return
-        await conn.execute(
-            "DELETE FROM incident_logs WHERE datetime(timestamp) < datetime('now', 'localtime', '-30 days')"
-        )
-        await conn.execute(
-            """DELETE FROM incident_logs WHERE rowid NOT IN (
-                 SELECT rowid FROM incident_logs ORDER BY datetime(timestamp) DESC LIMIT 500
-               )"""
-        )
-        await conn.execute(
-            "DELETE FROM node_metrics WHERE datetime(timestamp) < datetime('now', '-30 days')"
-        )
-        await conn.commit()
-        await conn.close()
-    except Exception:
-        pass
-
-async def _refresh_node_status():
-    asyncio.create_task(_purge_old_incidents())
-    now = datetime.datetime.now()
-    for n_id, node_data in list(REALTIME_NODES.items()):
-        try:
-            last_ping = datetime.datetime.fromisoformat(node_data["last_heartbeat"])
-            if (now - last_ping).total_seconds() > 45:
-                if node_data.get("is_online", True):
-                    REALTIME_NODES[n_id]["is_online"] = False
-                    hostname = node_data.get("hostname", n_id)
-                    asyncio.create_task(log_lifecycle_event(n_id, hostname, "NODE_OFFLINE", "Agent stopped sending heartbeats. Machine powered off or network dropped.", "CRITICAL"))
-        except: pass
-
 async def _dispatch_to_agent(node_id, action, payload, timeout=15):
     cmd_id = str(uuid.uuid4())
     # Binding check (Risk #1, Page 3 prerequisite): scope command to the node's
@@ -114,7 +71,47 @@ async def _dispatch_to_agent(node_id, action, payload, timeout=15):
     conn = None
     try:
         conn = await get_async_db()
-        await conn.execute("INSERT INTO command_queue (cmd_id, node_id, action, payload, status, install_id) VALUES (?, ?, ?, ?, 'PENDING', ?)", (cmd_id, node_id, action, json.dumps(payload), _bind_iid))
+        # Roadmap Phase 0: every dispatched command carries a 300 s TTL
+        # (same as agent upgrades), enforced at heartbeat delivery, so a
+        # command queued while a node is offline expires instead of
+        # firing whenever the node returns. Reboot/poweroff additionally
+        # supersede any older PENDING reboot/poweroff for the node: a
+        # double-click (or a retry) must never queue two reboots. The
+        # supersede UPDATE plus the partial unique index in init_db
+        # (one live reboot/poweroff per node) close the race where two
+        # concurrent dispatches both queue a reboot.
+        if action in ("reboot", "poweroff"):
+            try:
+                await conn.execute(
+                    "UPDATE command_queue SET status='SUPERSEDED' "
+                    "WHERE node_id=? AND action IN ('reboot','poweroff') "
+                    "AND status='PENDING'", (node_id,))
+            except Exception:
+                pass
+        try:
+            # Security Round (2026-11-18): seal the payload for the
+            # node when it has a registered public key. The sealed
+            # flag is stored with the row so delivery and the UI can
+            # tell sealed from unsealed; a node without a key gets the
+            # existing unsealed channel, labelled as such.
+            from app.core.sealing import seal_payload_for_node as _seal
+            _payload_str, _sealed = _seal(node_id, payload)
+            await conn.execute(
+                "INSERT INTO command_queue (cmd_id, node_id, action, payload, status, install_id, expires_at, sealed) "
+                "VALUES (?, ?, ?, ?, 'PENDING', ?, ?, ?)",
+                (cmd_id, node_id, action, _payload_str, _bind_iid,
+                 int(time.time()) + 300, _sealed))
+        except Exception:
+            # The partial unique index refused a duplicate live
+            # reboot/poweroff: the earlier command is the one that will
+            # run. Returning None reports "no result yet", exactly like
+            # a dispatch that timed out waiting — the caller never
+            # reports a duplicate as a second reboot.
+            try:
+                await conn.rollback()
+            except Exception:
+                pass
+            return None
         await conn.commit()
 
         start = time.time()
@@ -141,8 +138,15 @@ _INSTALL_COUNT_CACHE = {"ts": 0.0, "data": {}}
 
 @router.get("")
 async def get_all_nodes(_auth = Depends(require_permission("servers"))):
-    await _refresh_node_status()
-    nodes_list = list(REALTIME_NODES.values())
+    # Phase 4: every node carries its derived liveness state
+    # (online / stale / unknown, from last-seen timestamps), so the
+    # Servers page, the Dashboard and the alert engine all show the
+    # same state. Copies are returned — the stored realtime dicts
+    # are never mutated, so derived fields are not persisted into
+    # node_state by the flush worker.
+    from app.core import alerts as _alerts_nodes
+    nodes_list = [_alerts_nodes.with_derived_state(n)
+                  for n in REALTIME_NODES.values()]
     now_t = time.time()
     if now_t - _INSTALL_COUNT_CACHE["ts"] > 30:
         try:
@@ -169,7 +173,40 @@ async def get_all_nodes(_auth = Depends(require_permission("servers"))):
         _db_count = _c_map.get(_nid, 0)
         _n["active_installs"] = _db_count if _db_count > 0 else 1
         _n.pop("uptime_30d", None)
-    return sorted(nodes_list, key=lambda x: x.get("hostname", ""))
+    # Update-available + last upgrade status (Infrastructure Assets).
+    # The target is the live agent version, or a newer staged
+    # version when one has been staged from the Assets update flow.
+    _latest_ver, _staged_rec = _update_target()
+    _upd = {}
+    try:
+        _uc = await get_async_db()
+        async with _uc.execute(
+            "SELECT node_id, status, result, timestamp, payload FROM command_queue "
+            "WHERE action='upgrade_agent' ORDER BY timestamp DESC LIMIT 500") as _cur:
+            async for _r in _cur:
+                if _r[0] and _r[0] not in _upd:
+                    _upd[_r[0]] = _r
+        await _uc.close()
+    except Exception:
+        _upd = {}
+    for _n in nodes_list:
+        _nid2 = _n.get("node_id") or _n.get("id")
+        _cur_ver = str(_n.get("agent_version") or "")
+        _n["latest_agent_version"] = _latest_ver
+        _n["update_available"] = bool(_cur_ver) and _ver_tuple(_cur_ver) < _ver_tuple(_latest_ver)
+        _row = _upd.get(_nid2)
+        if _row:
+            _st = str(_row[1] or "").upper()
+            _state = ("queued" if _st in ("PENDING", "PROCESSING", "SENT", "ACKNOWLEDGED")
+                      else "done" if _st in ("COMPLETED", "DONE")
+                      else "failed")
+            _n["update_status"] = {"state": _state, "at": str(_row[3] or ""),
+                                   "message": str(_row[2] or "")[:200],
+                                   "target_version": _latest_ver}
+        else:
+            _n["update_status"] = None
+    from app.core.dashboard_guard import scrub
+    return sorted(scrub(nodes_list), key=lambda x: x.get("hostname", ""))
 
 # 🔐 Destructive action: requires "servers_control" permission (separate from view)
 @router.delete("/{node_id}")
@@ -207,15 +244,26 @@ async def delete_node(node_id: str, uninstall: bool = True, _auth = Depends(requ
             pass
 
     # Purge node_state and credentials unconditionally (prevents offline node resurrection)
+    # NB-B5: the table is created defensively here as well as in init_db(),
+    # so a missing agent_credentials table can never roll back the DELETE;
+    # try/finally guarantees the connection always closes (a leaked
+    # connection held a write lock and broke the next writer).
+    _dc = None
     try:
         _dc = await get_async_db()
+        await _dc.execute("CREATE TABLE IF NOT EXISTS agent_credentials (node_id TEXT PRIMARY KEY, secret_hash TEXT, created_at TEXT, revoked_at TEXT)")
         await _dc.execute("DELETE FROM node_state WHERE node_id=?", (node_id,))
         await _dc.execute("UPDATE agent_credentials SET revoked_at=? WHERE node_id=?",
                            (datetime.datetime.now().isoformat(), node_id))
         await _dc.commit()
-        await _dc.close()
     except Exception:
         pass
+    finally:
+        if _dc is not None:
+            try:
+                await _dc.close()
+            except Exception:
+                pass
 
     # node ka group tag bhi bhool jao
     try:
@@ -224,6 +272,32 @@ async def delete_node(node_id: str, uninstall: bool = True, _auth = Depends(requ
         _tconn.execute("DELETE FROM node_tags WHERE node_id=?", (node_id,))
         _tconn.commit()
         _tconn.close()
+    except Exception:
+        pass
+
+    # Phase 5 (maintenance windows phases 2+): deleting a node cancels
+    # its maintenance windows. A window for a deleted node must never
+    # keep suppressing alerts for a node that no longer exists — and a
+    # re-enrolled node with the same id must not inherit a stale
+    # window. Fleet/tag windows are untouched: they belong to the fleet,
+    # not to this node.
+    try:
+        _mconn = _fx_get_db()
+        _mconn.execute(
+            "DELETE FROM maintenance_windows WHERE scope_type = 'node' AND scope_value = ?",
+            (node_id,))
+        _mconn.commit()
+        _mconn.close()
+    except Exception:
+        pass
+
+    # Roadmap Phase 5 L1 (Backup Manager monitoring): deleting a node
+    # deletes its backup jobs, their observations, their alert state
+    # and its scorecard declarations. A re-enrolled node with the same
+    # id must not inherit a stale job or a stale RPO breach.
+    try:
+        from app.core import backup_monitor as _bk_del
+        _bk_del.delete_node_data(node_id)
     except Exception:
         pass
 
@@ -277,11 +351,22 @@ async def delete_node(node_id: str, uninstall: bool = True, _auth = Depends(requ
 # 🔐 Destructive action: requires "servers_control" permission
 @router.post("/{node_id}/action")
 async def perform_action(node_id: str, payload: dict, _auth = Depends(require_permission("servers_control"))):
-    action = payload.get("action", "").lower()
-    if action in ['reboot', 'poweroff']:
-        asyncio.create_task(_dispatch_to_agent(node_id, action, {}, timeout=5))
-        return {"status": "success"}
-    return {"status": "error"}
+    # Honest dispatch: validate before queueing. Unknown node -> 404,
+    # offline/stale node -> 409 (command would expire unheard), bad
+    # action -> 400. Success means "queued for the agent", never
+    # "agent confirmed" — a rebooting node cannot confirm.
+    from fastapi import HTTPException
+    action = str(payload.get("action", "")).lower()
+    if action not in ('reboot', 'poweroff'):
+        raise HTTPException(status_code=400, detail="Unsupported action")
+    node = REALTIME_NODES.get(node_id)
+    if node is None:
+        raise HTTPException(status_code=404, detail="Node not found")
+    from app.core import alerts as _alerts_action
+    if _alerts_action.derive_node_state(node.get("last_heartbeat"))["state"] != "online":
+        raise HTTPException(status_code=409, detail="Node is offline")
+    asyncio.create_task(_dispatch_to_agent(node_id, action, {}, timeout=5))
+    return {"status": "queued", "action": action}
 
 # 🔐 View-level access: requires "servers" permission
 @router.get("/{node_id}/stats")
@@ -347,7 +432,13 @@ async def scan_services(node_id: str, _auth = Depends(require_permission("server
         if time.time() - timestamp < 300:
             return cached_data
 
-    res = await _dispatch_to_agent(node_id, "scan_services", {}, timeout=20)
+    # Roadmap Phase 1: the agent heartbeat is up to 15 s away and a
+    # bounded Windows discovery takes up to ~15 s, so a 20 s wait timed
+    # out on healthy Windows nodes and discovery looked "stuck". 45 s
+    # covers one heartbeat interval plus a full bounded scan; the
+    # /svc/discover path (TTL 90 s, UI polls 90 s) is the primary
+    # discovery route and is unchanged.
+    res = await _dispatch_to_agent(node_id, "scan_services", {}, timeout=45)
     if res:
         try:
             data = json.loads(res)
@@ -362,6 +453,12 @@ async def scan_services(node_id: str, _auth = Depends(require_permission("server
 
 @router.get("/{node_id}/services/{service_name}/logs")
 async def get_service_logs(node_id: str, service_name: str, type: str = "systemd", _auth = Depends(require_permission("servers"))):
+    # Roadmap Phase 1 (1d): the service name reaches the agent, which
+    # hands it to journalctl / the Windows event log. A name outside
+    # the allowlist is refused here — before anything is queued — so a
+    # hostile string can never reach a shell.
+    if not _svc_valid_name(service_name):
+        return {"logs": "Invalid service name."}
     cache_key = f"{node_id}_{service_name}"
     if cache_key in LOGS_CACHE:
         cached_logs, timestamp = LOGS_CACHE[cache_key]
@@ -376,18 +473,80 @@ async def get_service_logs(node_id: str, service_name: str, type: str = "systemd
 
 @router.post("/{node_id}/services/action")
 async def service_action(node_id: str, payload: dict, _auth = Depends(require_permission("servers_control"))):
+    # Roadmap Phase 1 (1d): refuse a hostile service name before it is
+    # queued, and (1c) record the manual-stop intent durably: a stop
+    # here writes desired_state=intentionally_stopped in service_rules
+    # (the agent is told via set_rule and via the heartbeat sync), so
+    # the watchdog does not restart a service an admin stopped — not
+    # after an agent restart, not after a master restart.
+    _svc_name = str((payload or {}).get("service_name", ""))
+    _svc_cmd = str((payload or {}).get("action", "")).lower()
+    if not _svc_valid_name(_svc_name):
+        return {"status": "error", "message": "Invalid service name."}
+    if _svc_cmd in ("start", "stop", "restart"):
+        try:
+            _conn = _svc_get_db()
+            try:
+                _svc_ensure_tables()
+                _row, _ver = _svc_apply_intent(
+                    _conn, node_id, _svc_name, _svc_cmd, _svc_actor(_auth))
+                if _row is not None:
+                    _node = REALTIME_NODES.get(node_id) or {}
+                    _svc_queue_set_rule(
+                        _conn, node_id, _svc_name, _row, _ver,
+                        _node.get("install_id"))
+                _conn.commit()
+            finally:
+                try:
+                    _conn.close()
+                except Exception:
+                    pass
+        except Exception:
+            pass
     asyncio.create_task(_dispatch_to_agent(node_id, "service_action", {"command": payload.get("action"), "service": payload.get("service_name")}, timeout=10))
     if node_id in SERVICE_CACHE: del SERVICE_CACHE[node_id]
     return {"status": "success"}
 
 @router.post("/{node_id}/services/watchdog")
 async def set_watchdog_rule(node_id: str, payload: dict, _auth = Depends(require_permission("servers_control"))):
+    # Roadmap Phase 1 (1d): refuse a hostile service name before it is
+    # queued. (1a): a watchdog rule set here is also written into
+    # service_rules — the single source of truth — so the heartbeat
+    # version sync carries it to the agent and a later delete or
+    # supersede reaches every agent.
+    _rule_svc = str((payload or {}).get("service_name", ""))
+    if not _svc_valid_name(_rule_svc):
+        return {"status": "error", "message": "Invalid service name."}
+    _rule_auto = bool(payload.get("auto_start", True))
+    _rule_retries = _svc_int(payload.get("max_retries", 3), 3, 0, 20)
+    _ver = 0
+    try:
+        _conn = _svc_get_db()
+        try:
+            _svc_ensure_tables()
+            _row, _ver = _svc_rules.upsert_rule(
+                _conn, node_id, _rule_svc, int(_svc_time.time()),
+                actor=_svc_actor(_auth),
+                desired_state="keep_running",
+                auto_heal_on=_rule_auto,
+                retry_limit=_rule_retries)
+            _conn.commit()
+        finally:
+            try:
+                _conn.close()
+            except Exception:
+                pass
+    except Exception:
+        pass
     action_payload = {
         "service": payload.get("service_name"),
         "auto_start": payload.get("auto_start", True),
         "max_retries": payload.get("max_retries", 3),
         "cpu_alert_threshold": payload.get("cpu_alert_threshold", 0),
-        "maintenance_until": payload.get("maintenance_until", 0)
+        "maintenance_until": payload.get("maintenance_until", 0),
+        "desired_state": "keep_running",
+        "rule_version": int(_ver),
+        "rule_action": "upsert",
     }
     asyncio.create_task(_dispatch_to_agent(node_id, "set_rule", action_payload, timeout=10))
     if node_id in SERVICE_CACHE: del SERVICE_CACHE[node_id]
@@ -402,6 +561,46 @@ import time as _svc_time
 import json as _svc_json
 import uuid as _svc_uuid
 from app.api.settings import get_db as _svc_get_db
+
+
+def _svc_seal(node_id, payload_json_str):
+    """Seal a JSON payload string for a node (Security Round).
+    Returns (payload_str, sealed_flag); unsealed (0) when the
+    node has no registered public key."""
+    try:
+        import json as _sj
+        from app.core.sealing import seal_payload_for_node as _s
+        return _s(node_id, _sj.loads(payload_json_str))
+    except Exception:
+        return payload_json_str, 0
+
+
+def _live_upgrade_payload():
+    """1-click upgrade payload (Phase 6): the live templates'
+    version + per-platform hashes, so the agent verifies the
+    download it is about to install. No record_id — a 1-click
+    upgrade downloads the standard installer (live templates),
+    unlike a rollout which downloads a version-pinned package.
+    If the hashes cannot be computed, the empty payload is
+    returned and the agent proceeds as before (checksum step
+    skipped, never a refusal of a legitimate upgrade).
+    """
+    try:
+        from app.api.installers import AGENT_VERSION as _ver
+        from app.core.agent_updates import template_hashes as _th
+        import os as _os
+        _tdir = _os.path.join(
+            _os.path.dirname(_os.path.dirname(
+                _os.path.abspath(__file__))), "templates")
+        _hashes, _err = _th(_tdir)
+        if _err or not _hashes:
+            return "{}"
+        return _svc_json.dumps({
+            "version": _ver, "linux_sha256": _hashes[0],
+            "windows_sha256": _hashes[1]})
+    except Exception:
+        return "{}"
+from app.core import service_rules as _svc_rules
 
 _SVC_TTL_DEFAULT = 120
 _SVC_NAME_RE = _svc_re.compile(r"^[A-Za-z0-9_.@:-]{1,64}$")
@@ -462,6 +661,9 @@ def _svc_ensure_tables():
             " id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, node_id TEXT NOT NULL,"
             " service TEXT NOT NULL, type TEXT NOT NULL, cause TEXT, actor TEXT,"
             " duration_s INTEGER, details TEXT);"
+            "CREATE TABLE IF NOT EXISTS service_rules_meta ("
+            " node_id TEXT PRIMARY KEY, version INTEGER NOT NULL DEFAULT 0,"
+            " updated_at INTEGER NOT NULL DEFAULT 0);"
         )
         cols = [r[1] for r in conn.execute("PRAGMA table_info(command_queue)").fetchall()]
         if "expires_at" not in cols:
@@ -579,6 +781,77 @@ def _svc_audit(conn, actor, node_id, install_id, service, action, before, after,
     )
 
 
+def _svc_apply_intent(conn, node_id, service, action, actor):
+    """Record a manual start/stop/restart as durable desired-state intent.
+
+    Roadmap Phase 1 (M4): a manual stop must be respected by the
+    watchdog — including across agent and master restarts, so the
+    intent lives in ``service_rules`` on the master (not in agent
+    memory) and is re-asserted to the agent on every heartbeat sync.
+
+    - ``stop`` writes desired_state ``intentionally_stopped`` and
+      keeps the stored ``auto_heal_on`` untouched: the setting is
+      configuration, the intent is what the admin wants right now, and
+      the agent honours the intent even when auto-heal is on.
+    - ``start`` / ``restart`` write ``keep_running`` (an explicit
+      admin start means the service should be running again, and the
+      watchdog may heal it from then on).
+    - A service with no rule yet gets a monitor-only row, so the
+      intent exists even for a service nobody had watchlisted.
+
+    Returns ``(row, new_version)`` or ``(None, None)`` when the action
+    carries no intent (anything other than start/stop/restart). The
+    caller commits. Failures here must never block the command itself:
+    callers wrap this in try/except and queue the action regardless.
+    """
+    if action == "stop":
+        desired = "intentionally_stopped"
+    elif action in ("start", "restart"):
+        desired = "keep_running"
+    else:
+        return None, None
+    try:
+        return _svc_rules.upsert_rule(
+            conn, node_id, service, int(_svc_time.time()), actor=actor,
+            desired_state=desired)
+    except Exception:
+        return None, None
+
+
+def _svc_queue_set_rule(conn, node_id, service, row, version, install_id):
+    """Queue one ``set_rule`` command carrying the rule's current
+    desired state and version, so the agent learns the intent on its
+    next heartbeat instead of waiting for the version-sync pass. The
+    payload is JSON built from validated values only — the service
+    name passed the allowlist before this point, and the agent
+    re-validates it. TTL 300 s, same as every other dispatch.
+    """
+    try:
+        payload = _svc_json.dumps({
+            "service": service,
+            "auto_start": bool(row.get("auto_heal_on")) if row else False,
+            "max_retries": int(row.get("retry_limit", 3)) if row else -1,
+            "cpu_alert_threshold": 0,
+            "maintenance_until": int(row.get("maintenance_until") or 0)
+            if row else 0,
+            "alert_channel": (row or {}).get("alert_channel", "TELEGRAM"),
+            "custom_message": (row or {}).get("custom_message", ""),
+            "desired_state": (row or {}).get("desired_state", "keep_running"),
+            "backoff_json": (row or {}).get("backoff_json", "[30,60,120,300]"),
+            "rule_version": int(version),
+            "rule_action": "upsert",
+        })
+        now = int(_svc_time.time())
+        conn.execute(
+            "INSERT INTO command_queue (cmd_id, node_id, action, payload, sealed, status, install_id, expires_at)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (_svc_uuid.uuid4().hex, node_id, "set_rule", *_svc_seal(node_id, payload),
+             "PENDING", install_id, now + 300),
+        )
+    except Exception:
+        pass
+
+
 def _svc_sweep(conn):
     now = int(_svc_time.time())
     try:
@@ -683,6 +956,27 @@ def _svc_queue_command(node_id, action, service, actor, reason, confirmed=False,
             return {"denied": "policy_blocked"}
         if tier == "RESTRICTED" and action in ("stop", "restart") and not confirmed:
             return {"needs_confirm": True, "tier": tier}
+        # Roadmap Phase 1 (1c): the manual-stop/start intent is
+        # recorded BEFORE the catalog-based NOOP check below. The
+        # catalog is last-known state and can be stale (a stop the
+        # agent never confirmed leaves it saying "running"; a service
+        # that died on its own leaves it saying "stopped"). A NOOP
+        # must never swallow the intent: a stop on a service the
+        # catalog thinks is already stopped must still write
+        # intentionally_stopped (otherwise the watchdog restarts it),
+        # and a start on a service the catalog thinks is running must
+        # still clear a stale stop intent. The intent is idempotent
+        # (one version bump) and is committed with the NOOP audit
+        # below, or with the command insert that follows.
+        try:
+            _intent_row, _intent_ver = _svc_apply_intent(
+                conn, node_id, service, action, actor)
+            if _intent_row is not None:
+                _svc_queue_set_rule(
+                    conn, node_id, service, _intent_row, _intent_ver,
+                    install_id)
+        except Exception:
+            pass
         cat = conn.execute(
             "SELECT status FROM service_catalog WHERE node_id=? AND service_name=?",
             (node_id, service),
@@ -702,9 +996,9 @@ def _svc_queue_command(node_id, action, service, actor, reason, confirmed=False,
         now = int(_svc_time.time())
         payload = _svc_json.dumps({"command": action, "service": service})
         conn.execute(
-            "INSERT INTO command_queue (cmd_id, node_id, action, payload, status, install_id, expires_at)"
-            " VALUES (?,?,?,?,?,?,?)",
-            (cmd_id, node_id, "service_action", payload, "PENDING", install_id, now + ttl),
+            "INSERT INTO command_queue (cmd_id, node_id, action, payload, sealed, status, install_id, expires_at)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (cmd_id, node_id, "service_action", *_svc_seal(node_id, payload), "PENDING", install_id, now + ttl),
         )
         conn.execute(
             "INSERT INTO service_commands (cmd_id, node_id, install_id, service, action, state,"
@@ -836,12 +1130,27 @@ async def svc_discover(node_id: str, _auth=Depends(require_permission("servers_c
         pass
     conn = _svc_get_db()
     try:
+        # Roadmap Phase 1 (2): never stack scans. A Discover click
+        # while a scan is already in flight returns the in-flight
+        # command id — the UI keeps polling the same command instead
+        # of queueing a second scan that competes for the same agent
+        # (and, on Windows, for the same WMI enumeration). Expired or
+        # terminal rows do not count: a genuinely finished scan may be
+        # re-run.
+        _now = int(_svc_time.time())
+        _inflight = conn.execute(
+            "SELECT cmd_id FROM command_queue WHERE node_id=? AND action='scan_services'"
+            " AND status IN ('PENDING','PROCESSING') AND expires_at > ?"
+            " ORDER BY timestamp DESC LIMIT 1",
+            (node_id, _now)).fetchone()
+        if _inflight:
+            return {"cmd_id": _inflight[0], "state": "PENDING"}
         cmd_id = _svc_uuid.uuid4().hex
         now = int(_svc_time.time())
         conn.execute(
-            "INSERT INTO command_queue (cmd_id, node_id, action, payload, status, install_id, expires_at)"
-            " VALUES (?,?,?,?,?,?,?)",
-            (cmd_id, node_id, "scan_services", _svc_json.dumps({}), "PENDING", install_id, now + 90),
+            "INSERT INTO command_queue (cmd_id, node_id, action, payload, sealed, status, install_id, expires_at)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (cmd_id, node_id, "scan_services", *_svc_seal(node_id, _svc_json.dumps({})), "PENDING", install_id, now + 90),
         )
         conn.commit()
         return {"cmd_id": cmd_id, "state": "PENDING"}
@@ -953,28 +1262,45 @@ async def svc_rule_put(node_id: str, payload: dict, _auth=Depends(require_permis
     conn = _svc_get_db()
     try:
         now = int(_svc_time.time())
-        cur = conn.execute(
-            "SELECT version, maintenance_until, maintenance_reason FROM service_rules WHERE node_id=? AND service_name=?", (node_id, service)
-        ).fetchone()
-        ver = (cur[0] + 1) if cur else 1
-        maint_until = cur[1] if cur else None
-        maint_reason = cur[2] if cur else None
-        conn.execute(
-            "INSERT OR REPLACE INTO service_rules (node_id, service_name, version, desired_state,"
-            " auto_heal_on, retry_limit, window_min, backoff_json, alert_channel, custom_message,"
-            " maintenance_until, maintenance_reason, created_by, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (node_id, service, ver, desired,
-             auto_heal, retry_lim, win_min,
-             _svc_json.dumps(payload.get("backoff", [30, 60, 120, 300])),
-             alert_ch, cust_msg, maint_until, maint_reason,
-             _svc_actor(_auth), now),
-        )
+        # Roadmap Phase 1 (1a): the version is per-NODE and monotonic
+        # (app/core/service_rules.py) — not per-row — so a delete or a
+        # supersede always moves the version every agent compares
+        # against, and a deleted highest-version rule can never make
+        # the version drop below what an agent already holds.
+        _backoff = payload.get("backoff", [30, 60, 120, 300])
+        try:
+            _backoff_json = _svc_json.dumps([int(x) for x in _backoff][:8])
+        except Exception:
+            _backoff_json = "[30,60,120,300]"
+        _row, ver = _svc_rules.upsert_rule(
+            conn, node_id, service, now, actor=_svc_actor(_auth),
+            desired_state=desired, auto_heal_on=bool(auto_heal),
+            retry_limit=retry_lim, window_min=win_min,
+            backoff_json=_backoff_json, alert_channel=alert_ch,
+            custom_message=cust_msg)
+        maint_until = _row.get("maintenance_until")
         conn.execute(
             "INSERT INTO service_events (ts, node_id, service, type, actor, details)"
             " VALUES (?,?,?,?,?,?)",
             (now, node_id, service, "rule_change", _svc_actor(_auth),
              _svc_json.dumps({"version": ver, "desired_state": desired, "auto_heal_on": bool(auto_heal), "retry_limit": retry_lim})),
         )
+        # An admin explicitly re-enabling auto-heal clears a Watchdog
+        # v2 halt for the same service: the halt was the master
+        # refusing to heal; the admin has now decided otherwise. The
+        # resume is recorded by resume_halt's caller event below (the
+        # halt row keeps resumed_by/resumed_at as the audit trail).
+        if auto_heal:
+            try:
+                from app.core import watchdog_v2 as _w2
+                _w2.ensure_watchdog_tables(conn)
+                if _w2.halt_active(conn, node_id, service) is not None:
+                    _w2.resume_halt(conn, node_id, service, _svc_actor(_auth))
+                    _w2.record_restart_event(
+                        conn, node_id, service, "resume",
+                        "Halt cleared by rule save (auto-heal re-enabled).")
+            except Exception:
+                pass
         node = REALTIME_NODES.get(node_id)
         applied_state = "stored_offline"
         if node and node.get("is_online"):
@@ -987,15 +1313,76 @@ async def svc_rule_put(node_id: str, payload: dict, _auth=Depends(require_permis
                 "maintenance_until": int(maint_until or 0),
                 "alert_channel": alert_ch if alert_ch != "NONE" else "TELEGRAM",
                 "custom_message": cust_msg,
+                "desired_state": desired,
+                "backoff_json": _backoff_json,
+                "rule_version": int(ver),
+                "rule_action": "upsert",
             })
             conn.execute(
-                "INSERT INTO command_queue (cmd_id, node_id, action, payload, status, install_id, expires_at)"
-                " VALUES (?,?,?,?,?,?,?)",
-                (cmd_id, node_id, "set_rule", rule_cmd_payload, "PENDING", node.get("install_id"), now + 300),
+                "INSERT INTO command_queue (cmd_id, node_id, action, payload, sealed, status, install_id, expires_at)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (cmd_id, node_id, "set_rule", *_svc_seal(node_id, rule_cmd_payload), "PENDING", node.get("install_id"), now + 300),
             )
             applied_state = "queued"
         conn.commit()
         return {"status": "ok", "version": ver, "applied": applied_state}
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+@router.delete("/{node_id}/svc/rules/{service}")
+async def svc_rule_delete(node_id: str, service: str, _auth=Depends(require_permission("servers_control"))):
+    """Delete one service rule. Roadmap Phase 1 (1a): before this
+    endpoint existed there was no way to delete a rule at all, so a
+    rule removed from the master's intent kept being enforced by every
+    agent that had cached it.
+
+    The delete bumps the node rule version and queues a versioned
+    ``set_rule`` with ``rule_action: "delete"`` when the node is
+    online. If the node is offline (or the queued command expires)
+    the heartbeat version sync still delivers the truth: the master
+    version is higher and the snapshot no longer contains the service,
+    so the agent drops it from its cache on the next heartbeat. The
+    rule row is gone from the master either way — deletion is
+    authoritative here, not on the agent.
+    """
+    _svc_ensure_tables()
+    if not _svc_valid_name(service):
+        return {"error": "bad_name"}
+    conn = _svc_get_db()
+    try:
+        now = int(_svc_time.time())
+        new_version = _svc_rules.delete_rule(conn, node_id, service, now)
+        if new_version is None:
+            return {"error": "not_found"}
+        conn.execute(
+            "INSERT INTO service_events (ts, node_id, service, type, actor, details)"
+            " VALUES (?,?,?,?,?,?)",
+            (now, node_id, service, "rule_change", _svc_actor(_auth),
+             _svc_json.dumps({"version": new_version, "deleted": True})),
+        )
+        node = REALTIME_NODES.get(node_id)
+        applied_state = "stored_offline"
+        if node and node.get("is_online"):
+            cmd_id = _svc_uuid.uuid4().hex
+            conn.execute(
+                "INSERT INTO command_queue (cmd_id, node_id, action, payload, sealed, status, install_id, expires_at)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (cmd_id, node_id, "set_rule", *_svc_seal(node_id, _svc_json.dumps({
+                    "service": service, "auto_start": False,
+                    "max_retries": -1, "cpu_alert_threshold": 0,
+                    "maintenance_until": 0, "alert_channel": "TELEGRAM",
+                    "custom_message": "", "desired_state": "keep_running",
+                    "rule_version": int(new_version),
+                    "rule_action": "delete",
+                })), "PENDING", node.get("install_id"), now + 300),
+            )
+            applied_state = "queued"
+        conn.commit()
+        return {"status": "ok", "version": new_version, "applied": applied_state}
     finally:
         try:
             conn.close()
@@ -1060,9 +1447,9 @@ async def svc_logs_queue(node_id: str, service: str, _auth=Depends(require_permi
         cmd_id = _svc_uuid.uuid4().hex
         now = int(_svc_time.time())
         conn.execute(
-            "INSERT INTO command_queue (cmd_id, node_id, action, payload, status, install_id, expires_at)"
-            " VALUES (?,?,?,?,?,?,?)",
-            (cmd_id, node_id, "fetch_logs", _svc_json.dumps({"service": service}),
+            "INSERT INTO command_queue (cmd_id, node_id, action, payload, sealed, status, install_id, expires_at)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (cmd_id, node_id, "fetch_logs", *_svc_seal(node_id, _svc_json.dumps({"service": service})),
              "PENDING", install_id, now + 60),
         )
         conn.execute(
@@ -1135,26 +1522,12 @@ async def svc_maintenance(node_id: str, payload: dict, _auth=Depends(require_per
     try:
         now = int(_svc_time.time())
         until = now + hours * 3600 if hours > 0 else 0
-        cur = conn.execute(
-            "SELECT version, auto_heal_on, retry_limit, window_min, backoff_json, alert_channel, custom_message"
-            " FROM service_rules WHERE node_id=? AND service_name=?", (node_id, service)
-        ).fetchone()
-        if cur:
-            ver = cur[0] + 1
-            conn.execute(
-                "UPDATE service_rules SET version=?, desired_state=?, maintenance_until=?, maintenance_reason=?, updated_at=?"
-                " WHERE node_id=? AND service_name=?",
-                (ver, "maintenance" if hours > 0 else "keep_running", until if hours > 0 else None, reason or None, now, node_id, service),
-            )
-        else:
-            ver = 1
-            conn.execute(
-                "INSERT INTO service_rules (node_id, service_name, version, desired_state,"
-                " maintenance_until, maintenance_reason, created_by, updated_at)"
-                " VALUES (?,?,?,?,?,?,?,?)",
-                (node_id, service, ver, "maintenance" if hours > 0 else "keep_running",
-                 until if hours > 0 else None, reason or None, _svc_actor(_auth), now),
-            )
+        # Roadmap Phase 1 (1a/1c): maintenance is a rule change, so it
+        # goes through the shared helper (node-monotonic version, and
+        # a cleared window never silently drops a manual-stop intent).
+        _row, ver = _svc_rules.set_maintenance(
+            conn, node_id, service, hours, reason, now,
+            actor=_svc_actor(_auth))
         conn.execute(
             "INSERT INTO service_events (ts, node_id, service, type, actor, details)"
             " VALUES (?,?,?,?,?,?)",
@@ -1165,9 +1538,9 @@ async def svc_maintenance(node_id: str, payload: dict, _auth=Depends(require_per
         if node and node.get("is_online"):
             cmd_id = _svc_uuid.uuid4().hex
             conn.execute(
-                "INSERT INTO command_queue (cmd_id, node_id, action, payload, status, install_id, expires_at)"
-                " VALUES (?,?,?,?,?,?,?)",
-                (cmd_id, node_id, "maintenance", _svc_json.dumps({"service": service, "hours": hours}), "PENDING", node.get("install_id"), now + 300),
+                "INSERT INTO command_queue (cmd_id, node_id, action, payload, sealed, status, install_id, expires_at)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (cmd_id, node_id, "maintenance", *_svc_seal(node_id, _svc_json.dumps({"service": service, "hours": hours, "rule_version": int(ver)})), "PENDING", node.get("install_id"), now + 300),
             )
         conn.commit()
         return {"status": "ok", "maintenance_until": until}
@@ -1196,7 +1569,6 @@ from fastapi import Depends as _fx_Depends
 from fastapi import HTTPException as _fx_HTTPException
 from app.core.auth import require_permission as _fx_rp
 from app.core.state import REALTIME_NODES as _fx_NODES
-from app.core.db import get_license_data as _fx_lic
 from app.api.settings import get_db as _fx_get_db
 
 def _fx_ensure_tags_table():
@@ -1219,11 +1591,14 @@ async def _fx_get_tags(_: dict = _fx_Depends(_fx_rp("servers"))):
         try: conn.close()
         except Exception: pass
 
-@router.put("/fleet/tags/{node_id}")
-async def _fx_set_tag(node_id: str, payload: dict, _: dict = _fx_Depends(_fx_rp("servers_control"))):
-    if node_id not in _fx_NODES:
-        raise _fx_HTTPException(status_code=404, detail="Node not found")
-    tag = str((payload or {}).get("tag", "")).strip()[:64]
+def _fx_set_tag_sync(node_id: str, tag: str):
+    # NB-INT-FINAL-1 (2026-11-17): this runs in a worker thread, never on
+    # the event loop. The old code ran the same blocking sqlite3 calls
+    # directly in this async endpoint, so one slow write (a WAL
+    # checkpoint / flush holding the lock on a slow disk) stalled the
+    # whole server: a faulthandler dump caught the event loop parked in
+    # the DELETE below while health checks timed out. The write itself
+    # still waits up to the 60 s busy timeout from settings.get_db().
     _fx_ensure_tags_table()
     conn = _fx_get_db()
     try:
@@ -1236,25 +1611,49 @@ async def _fx_set_tag(node_id: str, payload: dict, _: dict = _fx_Depends(_fx_rp(
         try: conn.close()
         except Exception: pass
 
+
+@router.put("/fleet/tags/{node_id}")
+async def _fx_set_tag(node_id: str, payload: dict, _: dict = _fx_Depends(_fx_rp("servers_control"))):
+    if node_id not in _fx_NODES:
+        raise _fx_HTTPException(status_code=404, detail="Node not found")
+    tag = str((payload or {}).get("tag", "")).strip()[:64]
+    return await asyncio.to_thread(_fx_set_tag_sync, node_id, tag)
+
 @router.get("/fleet/license-usage")
 async def _fx_license_usage(_: dict = _fx_Depends(_fx_rp("servers"))):
-    await _refresh_node_status()
+    """Honest licence usage (Phase 3, blueprint section 10.8).
+
+    Reports the operative enrolment cap, the 80%/95% warnings and exactly
+    what is restricted (only new-node enrolment, and only when the cap is
+    already reached). Monitoring is never restricted, in any licence
+    state. The old keys (used/total_nodes/online_nodes/max_nodes/status/
+    limit_reached) are kept so existing pages keep working.
+    """
+    from app.core import license as _lic_core
+    status = _lic_core.get_license_status()
     try:
-        lic = _fx_lic() or {}
-        max_nodes = int(str(lic.get("max_nodes", "1")).strip() or 1)
-        lic_status = str(lic.get("status", "ACTIVE")).upper()
+        _lic_core.record_usage_warning(status)
     except Exception:
-        max_nodes = 1
-        lic_status = "ACTIVE"
-    used = len(_fx_NODES)
-    online = sum(1 for n in _fx_NODES.values() if n.get("is_online"))
+        pass
+    used = status["nodes_used"]
+    from app.core import alerts as _alerts_lic
+    online = sum(1 for n in _fx_NODES.values()
+                 if _alerts_lic.derive_node_state(n.get("last_heartbeat"))["state"] == "online")
     return {
         "used": used,
         "total_nodes": used,
         "online_nodes": online,
-        "max_nodes": max_nodes,
-        "status": lic_status,
-        "limit_reached": used >= max_nodes,
+        "max_nodes": status["node_limit"],
+        "status": status["status"],
+        "limit_reached": status["limit_reached"],
+        "enrollment_limit": status["enrollment_limit"],
+        "usage_percent": status["usage_percent"],
+        "free_tier_limit": status["free_tier_limit"],
+        "tier": status["tier"],
+        "warnings": status["warnings"],
+        "restricted_features": status["restricted_features"],
+        "monitoring_blocked": False,
+        "days_to_expiry": status["days_to_expiry"],
     }
 # ===== END fleet extras =====
 
@@ -1305,45 +1704,132 @@ async def _fx_purge_pending_uninstall(node_id: str, _: dict = _fx_Depends(_fx_rp
 # ===== END pending uninstalls =====
 
 
+
+def _ver_tuple(v):
+    try:
+        return tuple(int(x) for x in str(v).strip().split(".") if x.isdigit())
+    except Exception:
+        return (0,)
+
+def _update_target():
+    """(target_version, staged_record_or_None) for agent updates.
+
+    The target is the live agent version, unless a newer version
+    has been staged from the Infrastructure Assets update flow —
+    then the staged record is the target and its pinned snapshot
+    is what nodes download. Staging an older or equal version
+    never lowers the target. Any failure reading the staged
+    record falls back to the live version (the pre-existing
+    behaviour), never to a guessed target.
+    """
+    try:
+        from app.api.installers import AGENT_VERSION as _live
+    except Exception:
+        _live = "1.1"
+    try:
+        from app.core.agent_updates import latest_staged_record
+        _rec = latest_staged_record()
+    except Exception:
+        _rec = None
+    if _rec and _ver_tuple(_rec.get("version")) > _ver_tuple(_live):
+        return str(_rec["version"]), _rec
+    return _live, None
+
+
+def _queue_upgrade(conn, node_id, node):
+    """Queue one upgrade truthfully: version compare, dedup, offline
+    pending (7d TTL, runs on reconnect), checksum fail-safe.
+
+    The admin selecting the node and pressing update is the
+    explicit action — there is no separate opt-in step on this
+    path. A staged newer version is delivered as its pinned
+    snapshot package (record_id + per-platform hashes, verified
+    by the agent before install, rollback on mismatch); otherwise
+    the live templates are delivered, as before.
+    """
+    _latest, _rec = _update_target()
+    cur = str((node or {}).get("agent_version") or "")
+    if cur and _ver_tuple(cur) >= _ver_tuple(_latest):
+        return {"node_id": node_id, "state": "up_to_date",
+                "message": f"Already on v{_latest}"}
+    row = conn.execute(
+        "SELECT cmd_id FROM command_queue WHERE node_id=? AND action='upgrade_agent' "
+        "AND status IN ('PENDING','PROCESSING','SENT','ACKNOWLEDGED') LIMIT 1",
+        (node_id,)).fetchone()
+    if row:
+        return {"node_id": node_id, "state": "already_queued", "cmd_id": row[0],
+                "message": "Update already queued"}
+    if _rec is not None:
+        if not (_rec.get("linux_sha256") and _rec.get("windows_sha256")):
+            return {"node_id": node_id, "state": "failed",
+                    "message": "Checksum unavailable; update refused (fail-safe)"}
+        payload = _svc_json.dumps({
+            "version": _rec["version"], "record_id": _rec["id"],
+            "linux_sha256": _rec["linux_sha256"],
+            "windows_sha256": _rec["windows_sha256"]})
+    else:
+        payload = _live_upgrade_payload()
+    if not payload or payload == "{}":
+        return {"node_id": node_id, "state": "failed",
+                "message": "Checksum unavailable; update refused (fail-safe)"}
+    online = bool((node or {}).get("is_online"))
+    cmd_id = _svc_uuid.uuid4().hex
+    now = int(_svc_time.time())
+    ttl = 300 if online else 7 * 24 * 3600
+    conn.execute(
+        "INSERT INTO command_queue (cmd_id, node_id, action, payload, sealed, status, install_id, expires_at)"
+        " VALUES (?,?,?,?,?,?,?,?)",
+        (cmd_id, node_id, "upgrade_agent", *_svc_seal(node_id, payload),
+         "PENDING", (node or {}).get("install_id"), now + ttl))
+    return {"node_id": node_id,
+            "state": "queued" if online else "pending_offline",
+            "cmd_id": cmd_id,
+            "message": "Update queued" if online else "Offline — update will run when the node reconnects"}
+
+def _upgrade_counts(results):
+    c = {}
+    for r in results:
+        c[r["state"]] = c.get(r["state"], 0) + 1
+    return c
+
 @router.post("/{node_id}/upgrade-agent")
 async def upgrade_node_agent(node_id: str, _auth=Depends(require_permission("servers_control"))):
-    """1-Click LAN Over-The-Air Agent Upgrade (no internet required)."""
+    """1-Click LAN OTA upgrade: version-checked, deduped, offline-pending."""
     node = REALTIME_NODES.get(node_id)
-    if not node or not node.get("is_online"):
-        return {"status": "error", "message": "Node is offline"}
+    if node is None:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=404, detail="Node not found")
     conn = _svc_get_db()
     try:
-        cmd_id = _svc_uuid.uuid4().hex
-        now = int(_svc_time.time())
-        conn.execute(
-            "INSERT INTO command_queue (cmd_id, node_id, action, payload, status, install_id, expires_at)"
-            " VALUES (?,?,?,?,?,?,?)",
-            (cmd_id, node_id, "upgrade_agent", "{}", "PENDING", node.get("install_id"), now + 300),
-        )
+        result = _queue_upgrade(conn, node_id, node)
         conn.commit()
-        return {"status": "success", "cmd_id": cmd_id}
+        return {"status": "success" if result["state"] != "failed" else "error",
+                "result": result, "results": [result],
+                "counts": _upgrade_counts([result]), "cmd_id": result.get("cmd_id")}
     finally:
         try: conn.close()
         except Exception: pass
 
 
 @router.post("/fleet/upgrade-agents")
-async def upgrade_fleet_agents(_auth=Depends(require_permission("servers_control"))):
+async def upgrade_fleet_agents(payload: dict = None, _auth=Depends(require_permission("servers_control"))):
+    """Fleet/selected upgrade. Optional {"node_ids":[...]} for selected."""
+    ids = None
+    if isinstance(payload, dict) and payload.get("node_ids"):
+        ids = [str(x) for x in payload["node_ids"]]
     conn = _svc_get_db()
     try:
-        now = int(_svc_time.time())
-        queued = 0
-        for n_id, node in list(REALTIME_NODES.items()):
-            if node and node.get("is_online"):
-                cmd_id = _svc_uuid.uuid4().hex
-                conn.execute(
-                    "INSERT INTO command_queue (cmd_id, node_id, action, payload, status, install_id, expires_at)"
-                    " VALUES (?,?,?,?,?,?,?)",
-                    (cmd_id, n_id, "upgrade_agent", "{}", "PENDING", node.get("install_id"), now + 300),
-                )
-                queued += 1
+        results = []
+        items = [(i, REALTIME_NODES.get(i)) for i in ids] if ids else list(REALTIME_NODES.items())
+        for n_id, node in items:
+            if node is None:
+                results.append({"node_id": n_id, "state": "failed", "message": "Node not found"})
+            else:
+                results.append(_queue_upgrade(conn, n_id, node))
         conn.commit()
-        return {"status": "success", "queued": queued}
+        counts = _upgrade_counts(results)
+        return {"status": "success", "results": results, "counts": counts,
+                "queued": counts.get("queued", 0) + counts.get("pending_offline", 0)}
     finally:
         try: conn.close()
         except Exception: pass

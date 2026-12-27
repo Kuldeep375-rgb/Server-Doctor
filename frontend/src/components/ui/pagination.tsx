@@ -38,8 +38,8 @@ const PaginationLink = ({ className, isActive, size = "icon", ...props }: Pagina
         variant: isActive ? "outline" : "ghost",
         size,
       }),
-      isActive && "border-blue-500/50 text-blue-400 shadow-[0_0_8px_rgba(59,130,246,0.2)]",
-      "cursor-pointer transition-all hover:scale-105 text-slate-300",
+      isActive && "border-blue-500/50 text-blue-700 dark:text-blue-400 shadow-[0_0_8px_rgba(59,130,246,0.2)]",
+      "cursor-pointer transition-all hover:scale-105 text-slate-600 dark:text-slate-300",
       className,
     )}
     {...props}

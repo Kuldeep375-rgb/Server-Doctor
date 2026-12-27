@@ -1,4 +1,5 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
+from app.core.auth import get_current_user
 import sqlite3
 import datetime
 from app.core.db import DB_PATH
@@ -21,7 +22,7 @@ def linear_regression(x_values, y_values):
     return m, b
 
 @router.get("/predict")
-async def get_prediction(timeframe: str = "7D"):
+async def get_prediction(timeframe: str = "7D", _auth: dict = Depends(get_current_user)):
     days = int(timeframe.replace("D", ""))
     conn = sqlite3.connect(DB_PATH)
 
@@ -62,7 +63,7 @@ async def get_prediction(timeframe: str = "7D"):
     }
 
 @router.get("/fleet-risk")
-async def get_fleet_risk():
+async def get_fleet_risk(_auth: dict = Depends(get_current_user)):
     conn = sqlite3.connect(DB_PATH)
     nodes_cur = conn.execute("SELECT DISTINCT node_id FROM node_metrics")
     nodes = [n[0] for n in nodes_cur.fetchall()]
@@ -97,7 +98,7 @@ async def get_fleet_risk():
 
 # 🟢 IDEA 2: RAM LEAK PREDICTOR API (100% Backend calculation)
 @router.get("/ram-leaks")
-async def get_ram_leaks():
+async def get_ram_leaks(_auth: dict = Depends(get_current_user)):
     try:
         conn = sqlite3.connect(DB_PATH)
         nodes_cur = conn.execute("SELECT DISTINCT node_id FROM node_metrics")

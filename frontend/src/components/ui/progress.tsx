@@ -14,7 +14,7 @@ const Progress = React.forwardRef<
   <ProgressPrimitive.Root
     ref={ref}
     className={cn(
-      "relative h-3 w-full overflow-hidden rounded-full bg-slate-800/50 border border-slate-700/30 shadow-[inset_0_1px_2px_rgba(0,0,0,0.2)]",
+      "relative h-3 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800/50 border border-slate-300/30 dark:border-slate-700/30 shadow-[inset_0_1px_2px_rgba(0,0,0,0.2)]",
       className
     )}
     {...props}

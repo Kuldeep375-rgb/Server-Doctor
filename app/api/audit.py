@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from app.core.db import get_incident_audit_logs
 from app.core.auth import get_current_user, require_permission
@@ -33,28 +33,22 @@ def _clean_logs():
     return final_logs
 
 @router.get("/logs")
-async def get_all_audit_logs(current_user: dict = Depends(get_current_user)):
+async def get_all_audit_logs(limit: int = 200, current_user: dict = Depends(get_current_user)):
     try:
-        return _clean_logs()
+        return _clean_logs()[: max(1, min(limit, 200))]
     except Exception as e:
         print(f"Audit API Error: {e}")
         return []
 
 @router.post("/logs/{log_id}/acknowledge")
 async def acknowledge_incident(log_id: int, current_user: dict = Depends(get_current_user)):
-    from app.api.settings import get_db
-    try:
-        user_name = str(current_user.get("username") or current_user.get("email") or "admin")
-        conn = get_db()
-        conn.execute(
-            "UPDATE incident_logs SET acknowledged_by=?, acknowledged_at=datetime('now', 'localtime') WHERE rowid=?",
-            (user_name, log_id)
-        )
-        conn.commit()
-        conn.close()
-        return {"status": "success", "acknowledged_by": user_name}
-    except Exception as e:
-        return {"status": "error", "message": str(e)}
+    """SD-022: audit history is read-only. This historical endpoint
+    never acknowledges anything and never matches a live case by
+    node+condition; acknowledgement happens on the active incident
+    (Dashboard case / escalation) with its exact generation."""
+    raise HTTPException(
+        status_code=409,
+        detail="Audit history is read-only. Acknowledge the active incident instead.")
 
 @router.get("/export")
 async def export_audit_logs(_auth = Depends(require_permission("report_audit"))):

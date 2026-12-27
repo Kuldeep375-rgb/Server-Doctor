@@ -24,7 +24,7 @@ const NavLink = forwardRef<HTMLAnchorElement, NavLinkCompatProps>(
           cn(
             "transition-all duration-200 ease-in-out",
             className, 
-            isActive && cn("text-blue-400 drop-shadow-[0_0_8px_rgba(59,130,246,0.4)]", activeClassName), 
+            isActive && cn("text-blue-700 dark:text-blue-400 drop-shadow-[0_0_8px_rgba(59,130,246,0.4)]", activeClassName), 
             isPending && cn("opacity-50 grayscale", pendingClassName)
           )
         }

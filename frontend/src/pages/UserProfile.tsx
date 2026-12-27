@@ -2,6 +2,7 @@ import { useState } from "react";
 import { User, ShieldCheck, KeyRound, AlertTriangle } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
+import { API_BASE } from "@/lib/api";
 
 export default function UserProfile() {
   const { user, token } = useAuth();
@@ -10,7 +11,6 @@ export default function UserProfile() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [isUpdating, setIsUpdating] = useState(false);
 
-  const API_BASE = `http://${window.location.hostname}:8001`;
 
   const handleUpdatePassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -54,21 +54,20 @@ export default function UserProfile() {
     <div className="p-8 max-w-4xl mx-auto space-y-8 animate-in fade-in duration-500">
       
       <div className="mb-8">
-        <h1 className="text-2xl font-black text-slate-900 dark:text-white italic tracking-widest uppercase flex items-center gap-3">
-          <User className="h-6 w-6 text-cyan-500" /> My Profile
+        <h1 className="text-lg font-bold text-slate-900 dark:text-white tracking-tight flex items-center gap-3">
+          <User className="h-5 w-5 text-cyan-700 dark:text-cyan-500" /> My Profile
         </h1>
-        <p className="text-[10px] text-slate-500 font-bold uppercase tracking-[0.2em] mt-2">Manage Identity & Security</p>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
         {/* Profile Card */}
         <div className="md:col-span-1 bg-white dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800 rounded-3xl p-8 shadow-sm dark:shadow-xl h-fit">
           <div className="flex flex-col items-center text-center">
-            <div className="w-20 h-20 bg-cyan-500/10 border border-cyan-500/30 rounded-full flex items-center justify-center text-cyan-500 mb-4 shadow-lg shadow-cyan-500/20">
+            <div className="w-20 h-20 bg-cyan-500/10 border border-cyan-500/30 rounded-full flex items-center justify-center text-cyan-700 dark:text-cyan-500 mb-4 shadow-lg shadow-cyan-500/20">
               <ShieldCheck className="h-10 w-10" />
             </div>
             <h2 className="text-xl font-black text-slate-900 dark:text-white uppercase tracking-wider">{user?.full_name || user?.username}</h2>
-            <p className="text-[10px] text-slate-500 uppercase tracking-widest mt-1 mb-4">{user?.email}</p>
+            <p className="text-[10px] text-slate-600 uppercase tracking-widest mt-1 mb-4">{user?.email}</p>
             <span className="px-4 py-1.5 bg-cyan-50 text-cyan-700 dark:bg-cyan-500/10 dark:text-cyan-400 border border-cyan-200 dark:border-cyan-500/20 rounded-full text-[10px] font-black uppercase tracking-widest">
               Role: {user?.role || "VIEWER"}
             </span>
@@ -78,12 +77,12 @@ export default function UserProfile() {
         {/* Security / Password Change */}
         <div className="md:col-span-2 bg-white dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800 rounded-3xl p-8 shadow-sm dark:shadow-xl">
           <h3 className="text-sm font-black text-slate-900 dark:text-white uppercase tracking-widest mb-6 flex items-center gap-2">
-            <KeyRound className="h-4 w-4 text-cyan-500" /> Security Credentials
+            <KeyRound className="h-4 w-4 text-cyan-700 dark:text-cyan-500" /> Security Credentials
           </h3>
 
           <form onSubmit={handleUpdatePassword} className="space-y-5">
             <div>
-              <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest block mb-2">Current Password</label>
+              <label className="text-[10px] font-black text-slate-600 uppercase tracking-widest block mb-2">Current Password</label>
               <input 
                 type="password" 
                 value={currentPassword}
@@ -95,7 +94,7 @@ export default function UserProfile() {
             
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
               <div>
-                <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest block mb-2">New Password</label>
+                <label className="text-[10px] font-black text-slate-600 uppercase tracking-widest block mb-2">New Password</label>
                 <input 
                   type="password" 
                   value={newPassword}
@@ -105,7 +104,7 @@ export default function UserProfile() {
                 />
               </div>
               <div>
-                <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest block mb-2">Confirm New Password</label>
+                <label className="text-[10px] font-black text-slate-600 uppercase tracking-widest block mb-2">Confirm New Password</label>
                 <input 
                   type="password" 
                   value={confirmPassword}
@@ -117,9 +116,9 @@ export default function UserProfile() {
             </div>
 
             <div className="p-4 bg-yellow-50 dark:bg-yellow-500/10 border border-yellow-200 dark:border-yellow-500/20 rounded-xl flex items-start gap-3 mt-6">
-              <AlertTriangle className="h-5 w-5 text-yellow-600 dark:text-yellow-500 shrink-0" />
+              <AlertTriangle className="h-5 w-5 text-yellow-700 dark:text-yellow-500 shrink-0" />
               <p className="text-[10px] font-bold text-yellow-800 dark:text-yellow-400 uppercase tracking-wider leading-relaxed">
-                Updating your password will immediately terminate all other active sessions across devices. You will remain logged in on this browser.
+                New password must be at least 12 characters long. Use it the next time you sign in.
               </p>
             </div>
 
@@ -127,12 +126,20 @@ export default function UserProfile() {
               <button 
                 type="submit" 
                 disabled={isUpdating}
-                className="bg-cyan-600 hover:bg-cyan-500 text-white font-black text-[10px] uppercase tracking-widest py-3 px-8 rounded-xl transition-all shadow-md disabled:opacity-50"
+                className="bg-cyan-700 hover:bg-cyan-800 text-white font-black text-[10px] uppercase tracking-widest py-3 px-8 rounded-xl transition-all shadow-md disabled:opacity-50"
               >
                 {isUpdating ? "Saving..." : "Update Password"}
               </button>
             </div>
           </form>
+        </div>
+
+        <div className="bg-white dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-sm">
+          <h3 className="text-sm font-black text-slate-900 dark:text-white uppercase tracking-wider flex items-center gap-2 mb-4">
+            <ShieldCheck className="h-4 w-4 text-cyan-700 dark:text-cyan-500" /> Multi-Factor Authentication
+          </h3>
+          <p className="text-sm text-slate-600 dark:text-slate-400 mb-4">Add a second factor to your sign-in from the Security page. A password change signs out every session for your account.</p>
+          <a href="/security" className="inline-block bg-cyan-700 hover:bg-cyan-800 text-white font-black text-[10px] uppercase tracking-widest py-3 px-8 rounded-xl transition-all shadow-md">Open Security Settings</a>
         </div>
       </div>
     </div>

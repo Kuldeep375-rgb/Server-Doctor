@@ -26,11 +26,11 @@ const toastVariants = cva(
   {
     variants: {
       variant: {
-        default: "border-slate-800 bg-[#020617]/95 text-slate-100",
+        default: "border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#020617]/95 text-slate-900 dark:text-slate-100",
         destructive:
-          "destructive group border-red-500/50 bg-red-900/20 text-red-500 shadow-[0_0_15px_rgba(239,68,68,0.2)]",
+          "destructive group border-red-500/50 bg-red-900/20 text-red-700 dark:text-red-500 shadow-[0_0_15px_rgba(239,68,68,0.2)]",
         success:
-          "border-emerald-500/50 bg-emerald-900/20 text-emerald-500 shadow-[0_0_15px_rgba(16,185,129,0.2)]",
+          "border-emerald-500/50 bg-emerald-900/20 text-emerald-700 dark:text-emerald-500 shadow-[0_0_15px_rgba(16,185,129,0.2)]",
       },
     },
     defaultVariants: {
@@ -60,7 +60,7 @@ const ToastAction = React.forwardRef<
   <ToastPrimitives.Action
     ref={ref}
     className={cn(
-      "inline-flex h-8 shrink-0 items-center justify-center rounded-md border border-slate-800 bg-transparent px-3 text-xs font-bold ring-offset-background transition-all hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:pointer-events-none",
+      "inline-flex h-8 shrink-0 items-center justify-center rounded-md border border-slate-200 dark:border-slate-800 bg-transparent px-3 text-xs font-bold ring-offset-background transition-all hover:bg-slate-100 dark:hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:pointer-events-none",
       className,
     )}
     {...props}
@@ -75,7 +75,7 @@ const ToastClose = React.forwardRef<
   <ToastPrimitives.Close
     ref={ref}
     className={cn(
-      "absolute right-2 top-2 rounded-md p-1 text-slate-500 opacity-0 transition-opacity hover:text-slate-100 focus:opacity-100 focus:outline-none focus:ring-2 group-hover:opacity-100",
+      "absolute right-2 top-2 rounded-md p-1 text-slate-600 opacity-0 transition-opacity hover:text-slate-900 dark:hover:text-slate-100 focus:opacity-100 focus:outline-none focus:ring-2 group-hover:opacity-100",
       className,
     )}
     toast-close=""

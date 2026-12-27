@@ -37,7 +37,7 @@ const FormItem = React.forwardRef(({ className, ...props }, ref) => {
 const FormLabel = React.forwardRef(({ className, ...props }, ref) => {
   const { error, formItemId } = useFormField();
   return (
-    <Label ref={ref} className={cn("text-xs font-bold uppercase tracking-wider", error ? "text-red-500" : "text-blue-400/80", className)} htmlFor={formItemId} {...props} />
+    <Label ref={ref} className={cn("text-xs font-bold uppercase tracking-wider", error ? "text-red-700 dark:text-red-500" : "text-blue-400/80", className)} htmlFor={formItemId} {...props} />
   );
 });
 
@@ -47,14 +47,14 @@ const FormControl = React.forwardRef(({ ...props }, ref) => {
 });
 
 const FormDescription = React.forwardRef(({ className, ...props }, ref) => (
-  <p ref={ref} className={cn("text-[10px] text-slate-500 italic font-mono", className)} {...props} />
+  <p ref={ref} className={cn("text-[10px] text-slate-600 italic font-mono", className)} {...props} />
 ));
 
 const FormMessage = React.forwardRef(({ className, children, ...props }, ref) => {
   const { error } = useFormField();
   const body = error ? String(error?.message) : children;
   if (!body) return null;
-  return <p ref={ref} className={cn("text-[11px] font-bold text-red-500 animate-in fade-in-50", className)} {...props}>⚠️ {body}</p>;
+  return <p ref={ref} className={cn("text-[11px] font-bold text-red-700 dark:text-red-500 animate-in fade-in-50", className)} {...props}>⚠️ {body}</p>;
 });
 
 export { Form, FormItem, FormLabel, FormControl, FormDescription, FormMessage, FormField, useFormField };

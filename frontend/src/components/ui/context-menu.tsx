@@ -19,7 +19,7 @@ const ContextMenuSubTrigger = React.forwardRef<
   <ContextMenuPrimitive.SubTrigger
     ref={ref}
     className={cn(
-      "flex cursor-default select-none items-center rounded-sm px-2 py-1.5 text-sm outline-none data-[state=open]:bg-blue-600/10 data-[state=open]:text-blue-400 focus:bg-blue-600/10 focus:text-blue-400",
+      "flex cursor-default select-none items-center rounded-sm px-2 py-1.5 text-sm outline-none data-[state=open]:bg-blue-600/10 data-[state=open]:text-blue-700 dark:data-[state=open]:text-blue-400 focus:bg-blue-600/10 focus:text-blue-700 dark:focus:text-blue-400",
       inset && "pl-8",
       className,
     )}
@@ -38,7 +38,7 @@ const ContextMenuSubContent = React.forwardRef<
   <ContextMenuPrimitive.SubContent
     ref={ref}
     className={cn(
-      "z-50 min-w-[8rem] overflow-hidden rounded-md border border-slate-800 bg-[#020617]/95 backdrop-blur-md p-1 text-slate-100 shadow-2xl animate-in fade-in-0 zoom-in-95",
+      "z-50 min-w-[8rem] overflow-hidden rounded-md border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#020617]/95 backdrop-blur-md p-1 text-slate-900 dark:text-slate-100 shadow-2xl animate-in fade-in-0 zoom-in-95",
       className,
     )}
     {...props}
@@ -54,7 +54,7 @@ const ContextMenuContent = React.forwardRef<
     <ContextMenuPrimitive.Content
       ref={ref}
       className={cn(
-        "z-50 min-w-[10rem] overflow-hidden rounded-md border border-slate-800 bg-[#020617]/95 backdrop-blur-md p-1 text-slate-100 shadow-2xl animate-in fade-in-0 zoom-in-95",
+        "z-50 min-w-[10rem] overflow-hidden rounded-md border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#020617]/95 backdrop-blur-md p-1 text-slate-900 dark:text-slate-100 shadow-2xl animate-in fade-in-0 zoom-in-95",
         className,
       )}
       {...props}
@@ -72,7 +72,7 @@ const ContextMenuItem = React.forwardRef<
   <ContextMenuPrimitive.Item
     ref={ref}
     className={cn(
-      "relative flex cursor-pointer select-none items-center rounded-sm px-2 py-1.5 text-sm outline-none transition-colors focus:bg-blue-600/10 focus:text-blue-400 data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
+      "relative flex cursor-pointer select-none items-center rounded-sm px-2 py-1.5 text-sm outline-none transition-colors focus:bg-blue-600/10 focus:text-blue-700 dark:focus:text-blue-400 data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
       inset && "pl-8",
       className,
     )}
@@ -88,13 +88,13 @@ const ContextMenuCheckboxItem = React.forwardRef<
   <ContextMenuPrimitive.CheckboxItem
     ref={ref}
     className={cn(
-      "relative flex cursor-pointer select-none items-center rounded-sm py-1.5 pl-8 pr-2 text-sm outline-none transition-colors focus:bg-blue-600/10 focus:text-blue-400 data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
+      "relative flex cursor-pointer select-none items-center rounded-sm py-1.5 pl-8 pr-2 text-sm outline-none transition-colors focus:bg-blue-600/10 focus:text-blue-700 dark:focus:text-blue-400 data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
       className,
     )}
     checked={checked}
     {...props}
   >
-    <span className="absolute left-2 flex h-3.5 w-3.5 items-center justify-center text-blue-500">
+    <span className="absolute left-2 flex h-3.5 w-3.5 items-center justify-center text-blue-700 dark:text-blue-500">
       <ContextMenuPrimitive.ItemIndicator>
         <Check className="h-4 w-4 stroke-[3]" />
       </ContextMenuPrimitive.ItemIndicator>
@@ -111,12 +111,12 @@ const ContextMenuRadioItem = React.forwardRef<
   <ContextMenuPrimitive.RadioItem
     ref={ref}
     className={cn(
-      "relative flex cursor-pointer select-none items-center rounded-sm py-1.5 pl-8 pr-2 text-sm outline-none transition-colors focus:bg-blue-600/10 focus:text-blue-400 data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
+      "relative flex cursor-pointer select-none items-center rounded-sm py-1.5 pl-8 pr-2 text-sm outline-none transition-colors focus:bg-blue-600/10 focus:text-blue-700 dark:focus:text-blue-400 data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
       className,
     )}
     {...props}
   >
-    <span className="absolute left-2 flex h-3.5 w-3.5 items-center justify-center text-blue-500">
+    <span className="absolute left-2 flex h-3.5 w-3.5 items-center justify-center text-blue-700 dark:text-blue-500">
       <ContextMenuPrimitive.ItemIndicator>
         <Circle className="h-2 w-2 fill-current" />
       </ContextMenuPrimitive.ItemIndicator>
@@ -134,7 +134,7 @@ const ContextMenuLabel = React.forwardRef<
 >(({ className, inset, ...props }, ref) => (
   <ContextMenuPrimitive.Label
     ref={ref}
-    className={cn("px-2 py-1.5 text-xs font-bold uppercase tracking-wider text-slate-500", inset && "pl-8", className)}
+    className={cn("px-2 py-1.5 text-xs font-bold uppercase tracking-wider text-slate-600", inset && "pl-8", className)}
     {...props}
   />
 ));
@@ -144,7 +144,7 @@ const ContextMenuSeparator = React.forwardRef<
   React.ElementRef<typeof ContextMenuPrimitive.Separator>,
   React.ComponentPropsWithoutRef<typeof ContextMenuPrimitive.Separator>
 >(({ className, ...props }, ref) => (
-  <ContextMenuPrimitive.Separator ref={ref} className={cn("-mx-1 my-1 h-px bg-slate-800", className)} {...props} />
+  <ContextMenuPrimitive.Separator ref={ref} className={cn("-mx-1 my-1 h-px bg-slate-100 dark:bg-slate-800", className)} {...props} />
 ));
 ContextMenuSeparator.displayName = ContextMenuPrimitive.Separator.displayName;
 

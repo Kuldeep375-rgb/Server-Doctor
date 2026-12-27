@@ -54,7 +54,7 @@ export function ActivityChart() {
            <span className="animate-pulse">{status}</span>
         </div>
       ) : (
-        /* 🟢 100% WORKING FIX: Height wapas explicitly 280 number mein di hai, ab ye console error nahi dega */
+        /* Height is set explicitly to 280 so the container no longer logs an error */
         <ResponsiveContainer width="100%" height={280}>
           <AreaChart data={data} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
             <defs>

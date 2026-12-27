@@ -9,7 +9,7 @@ import { cn } from "../../lib/utils";
  */
 
 const labelVariants = cva(
-  "text-xs font-bold leading-none uppercase tracking-wider text-slate-400 peer-disabled:cursor-not-allowed peer-disabled:opacity-70 transition-colors"
+  "text-xs font-bold leading-none uppercase tracking-wider text-slate-600 dark:text-slate-400 peer-disabled:cursor-not-allowed peer-disabled:opacity-70 transition-colors"
 );
 
 const Label = React.forwardRef<

@@ -5,7 +5,16 @@ import path from "path";
 export default defineConfig(({ mode }) => ({
   server: {
     host: "::",
-    port: 8081, // AB YE FINAL HOGA
+    // Integration (2026-11-16): dev-server port is configurable with
+    // VITE_PORT (or PORT). Default is unchanged: 8081.
+    port: Number(process.env.VITE_PORT || process.env.PORT || 8081),
+    strictPort: true,
+  },
+  preview: {
+    host: "::",
+    // Integration (2026-11-16): preview port is configurable the same way.
+    // Default is vite's 4173.
+    port: Number(process.env.VITE_PORT || process.env.PORT || 4173),
     strictPort: true,
   },
   plugins: [

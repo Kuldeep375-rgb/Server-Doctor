@@ -32,7 +32,7 @@ const DrawerContent = React.forwardRef<
     <DrawerPrimitive.Content
       ref={ref}
       className={cn(
-        "fixed inset-x-0 bottom-0 z-50 mt-24 flex h-auto flex-col rounded-t-[10px] border border-slate-800 bg-[#020617]/95 backdrop-blur-xl shadow-2xl",
+        "fixed inset-x-0 bottom-0 z-50 mt-24 flex h-auto flex-col rounded-t-[10px] border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#020617]/95 backdrop-blur-xl shadow-2xl",
         className,
       )}
       {...props}
@@ -45,12 +45,12 @@ const DrawerContent = React.forwardRef<
 DrawerContent.displayName = "DrawerContent";
 
 const DrawerHeader = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
-  <div className={cn("grid gap-1.5 p-4 text-center sm:text-left border-b border-slate-800/30", className)} {...props} />
+  <div className={cn("grid gap-1.5 p-4 text-center sm:text-left border-b border-slate-200/30 dark:border-slate-800/30", className)} {...props} />
 );
 DrawerHeader.displayName = "DrawerHeader";
 
 const DrawerFooter = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
-  <div className={cn("mt-auto flex flex-col gap-2 p-4 border-t border-slate-800/30", className)} {...props} />
+  <div className={cn("mt-auto flex flex-col gap-2 p-4 border-t border-slate-200/30 dark:border-slate-800/30", className)} {...props} />
 );
 DrawerFooter.displayName = "DrawerFooter";
 
@@ -60,7 +60,7 @@ const DrawerTitle = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <DrawerPrimitive.Title
     ref={ref}
-    className={cn("text-lg font-bold leading-none tracking-tight text-white", className)}
+    className={cn("text-lg font-bold leading-none tracking-tight text-slate-900 dark:text-white", className)}
     {...props}
   />
 ));
@@ -72,7 +72,7 @@ const DrawerDescription = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <DrawerPrimitive.Description 
     ref={ref} 
-    className={cn("text-sm text-slate-500 font-mono", className)} 
+    className={cn("text-sm text-slate-600 font-mono", className)} 
     {...props} 
   />
 ));

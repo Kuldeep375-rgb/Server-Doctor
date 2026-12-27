@@ -8,13 +8,13 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: "bg-blue-600 text-white hover:bg-blue-500 shadow-[0_0_10px_rgba(59,130,246,0.2)] hover:shadow-[0_0_15px_rgba(59,130,246,0.4)]",
-        destructive: "bg-red-600 text-white hover:bg-red-500 shadow-[0_0_10px_rgba(239,68,68,0.2)]",
-        outline: "border border-slate-800 bg-transparent hover:bg-slate-800 text-slate-300",
-        secondary: "bg-slate-800 text-slate-100 hover:bg-slate-700",
-        ghost: "hover:bg-slate-800 hover:text-slate-100",
-        link: "text-blue-400 underline-offset-4 hover:underline",
-        success: "bg-emerald-600 text-white hover:bg-emerald-500 shadow-[0_0_10px_rgba(16,185,129,0.2)]",
+        default: "bg-blue-600 text-white hover:bg-blue-700 shadow-[0_0_10px_rgba(59,130,246,0.2)] hover:shadow-[0_0_15px_rgba(59,130,246,0.4)]",
+        destructive: "bg-red-600 text-white hover:bg-red-700 shadow-[0_0_10px_rgba(239,68,68,0.2)]",
+        outline: "border border-slate-200 dark:border-slate-800 bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300",
+        secondary: "bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 hover:bg-slate-200",
+        ghost: "hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100",
+        link: "text-blue-700 dark:text-blue-400 underline-offset-4 hover:underline",
+        success: "bg-emerald-700 text-white hover:bg-emerald-800 shadow-[0_0_10px_rgba(16,185,129,0.2)]",
       },
       size: {
         default: "h-10 px-4 py-2",

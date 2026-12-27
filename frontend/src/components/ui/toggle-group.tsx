@@ -39,7 +39,7 @@ const ToggleGroupItem = React.forwardRef<
           variant: context.variant || variant,
           size: context.size || size,
         }),
-        "data-[state=on]:shadow-[0_0_10px_rgba(0,242,255,0.15)] transition-all active:scale-95 text-slate-200",
+        "data-[state=on]:shadow-[0_0_10px_rgba(0,242,255,0.15)] transition-all active:scale-95 text-slate-800 dark:text-slate-200",
         className,
       )}
       {...props}

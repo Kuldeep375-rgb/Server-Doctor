@@ -10,9 +10,9 @@ export const AppLayout = () => {
     <SidebarProvider defaultOpen={true}>
       <div className="flex min-h-screen w-full bg-background bg-grid-cyan">
         {/* Main Navigation Sidebar */}
-        <Sidebar className="border-r border-slate-800">
+        <Sidebar className="border-r border-slate-200 dark:border-slate-800">
           <SidebarHeader className="p-6">
-            <h2 className="text-xl font-black italic text-blue-400 tracking-tighter uppercase">Doctor OS</h2>
+            <h2 className="text-xl font-black italic text-blue-700 dark:text-blue-400 tracking-tighter uppercase">Doctor OS</h2>
           </SidebarHeader>
           <SidebarContent>
             <SidebarMenu className="px-3 gap-2">

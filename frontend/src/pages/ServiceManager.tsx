@@ -13,8 +13,8 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
 } from "@/components/ui/dialog";
 import { useAuth } from "@/context/AuthContext";
+import { API_BASE } from "@/lib/api";
 
-const API_BASE = window.location.protocol + "//" + window.location.hostname + ":8001";
 const PAGE_SIZE = 25;
 
 // ─── Recommended stack (auto-detected from catalog) ─────────────────────────
@@ -49,7 +49,7 @@ const STATUS_META: Record<string, { label: string; dot: string; badge: string }>
     badge: "bg-orange-100 dark:bg-orange-500/15 text-orange-700 dark:text-orange-400 border-orange-200 dark:border-orange-500/30",
   },
   unknown: {
-    label: "UNKNOWN",
+    label: "NOT REPORTED",
     dot: "bg-slate-400",
     badge: "bg-slate-100 dark:bg-slate-500/10 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-transparent",
   },
@@ -301,7 +301,7 @@ export default function Services() {
       const res = await axios.post(API_BASE + "/api/v1/nodes/" + nid() + "/svc/discover", {}, { headers: authHeaders(), timeout: 15000 });
       if (res.data.denied) { toast.error(denyMessage(res.data.denied)); return; }
       const cmdId = res.data.cmd_id;
-      for (let i = 0; i < 40; i++) {
+      for (let i = 0; i < 60; i++) {
         await new Promise((r) => setTimeout(r, 1500));
         const st = await axios.get(API_BASE + "/api/v1/nodes/" + nid() + "/svc/discover/" + cmdId, { headers: authHeaders(), timeout: 10000 });
         if (st.data.state === "COMPLETED") {
@@ -446,6 +446,27 @@ export default function Services() {
     } catch { toast.error("Save failed"); }
   };
 
+  // Roadmap Phase 1 (1a): delete a rule. The master is the only
+  // authority — deleting here removes the rule from the master and
+  // bumps the node rule version, so every agent drops it from its
+  // cache on the next heartbeat (or at once, when online). A deleted
+  // rule stops being enforced everywhere; there is no agent-side
+  // copy left behind to keep healing the service.
+  const deleteRule = async () => {
+    if (!detail || !ruleMap[detail.name]) return;
+    if (!confirm(`Remove the monitoring rule for ${detail.name}? The agent will stop watching and healing this service.`)) return;
+    try {
+      const res = await axios.delete(
+        API_BASE + "/api/v1/nodes/" + nid() + "/svc/rules/" + encodeURIComponent(detail.name),
+        { headers: authHeaders(), timeout: 15000 }
+      );
+      if (res.data.error) { toast.error(res.data.error); return; }
+      toast.success(detail.name + ": Rule removed — agents will stop enforcing it.");
+      setDetail(null);
+      loadNodeData(nid());
+    } catch { toast.error("Failed to remove rule"); }
+  };
+
   const fetchLogs = async (svc: any) => {
     setLogLoading(true); setLogText("");
     try {
@@ -494,12 +515,12 @@ export default function Services() {
 
   // ─── KPI chips ────────────────────────────────────────────────────────────
   const chips = [
-    { k: "monitored", label: "Monitored", v: counts.monitored, c: "text-cyan-600 dark:text-cyan-400" },
-    { k: "running",   label: "Running",   v: counts.healthy,   c: "text-emerald-600 dark:text-emerald-400" },
-    { k: "down",      label: "Down (Alert)", v: counts.down,   c: counts.down > 0 ? "text-red-600 dark:text-red-500" : "text-slate-400" },
-    { k: "standby",   label: "Standby",   v: counts.standby,   c: "text-slate-500 dark:text-slate-400" },
-    { k: "healing",   label: "Working",   v: counts.healing,   c: "text-blue-600 dark:text-blue-400" },
-    { k: "maintenance", label: "Maint.",  v: counts.maintenance, c: "text-amber-600 dark:text-amber-400" },
+    { k: "monitored", label: "Monitored", v: counts.monitored, c: "text-cyan-700 dark:text-cyan-400" },
+    { k: "running",   label: "Running",   v: counts.healthy,   c: "text-emerald-700 dark:text-emerald-400" },
+    { k: "down",      label: "Down (Alert)", v: counts.down,   c: counts.down > 0 ? "text-red-700 dark:text-red-500" : "text-slate-600 dark:text-slate-400" },
+    { k: "standby",   label: "Standby",   v: counts.standby,   c: "text-slate-600 dark:text-slate-400" },
+    { k: "healing",   label: "Working",   v: counts.healing,   c: "text-blue-700 dark:text-blue-400" },
+    { k: "maintenance", label: "Maint.",  v: counts.maintenance, c: "text-amber-700 dark:text-amber-400" },
   ];
 
   const hasDuplicateAgents = (selectedNode?.active_installs || 0) > 1;
@@ -544,7 +565,7 @@ export default function Services() {
             </div>
             <div className="flex items-center gap-2 mt-1 flex-wrap">
               <Badge className={"text-[8px] font-black uppercase " + meta.badge}>{meta.label}</Badge>
-              <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500 truncate">
+              <span className="text-[10px] font-mono text-slate-600 dark:text-slate-500 truncate">
                 {String(svc.startType || "auto").toUpperCase()}{hasDistinctTitle ? " · " + svc.displayName : ""}
               </span>
             </div>
@@ -552,12 +573,12 @@ export default function Services() {
         </div>
 
         {/* Auto-heal toggle / monitor badge */}
-        <div className="w-full md:w-[24%] text-[10px] text-slate-500 font-bold uppercase tracking-wider">
+        <div className="w-full md:w-[24%] text-[10px] text-slate-600 font-bold uppercase tracking-wider">
           {showMonitorBtn && !alreadyMonitored ? (
             <button
               onClick={() => quickMonitor(svc)}
               disabled={!canControl}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 hover:bg-cyan-500/20 transition-all disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 text-cyan-700 dark:text-cyan-400 hover:bg-cyan-500/20 transition-all disabled:opacity-40"
             >
               <Plus className="h-3.5 w-3.5" /> + Monitor
             </button>
@@ -569,11 +590,11 @@ export default function Services() {
               className={
                 "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border transition-all " +
                 (rule?.auto_heal_on
-                  ? "bg-cyan-500/10 border-cyan-500/30 text-cyan-600 dark:text-cyan-400"
-                  : "border-transparent text-slate-500 hover:border-slate-700")
+                  ? "bg-cyan-500/10 border-cyan-500/30 text-cyan-700 dark:text-cyan-400"
+                  : "border-transparent text-slate-600 hover:border-slate-300 dark:hover:border-slate-700")
               }
             >
-              <ShieldCheck className={"h-3.5 w-3.5 " + (rule?.auto_heal_on ? "text-cyan-500" : "opacity-40")} />
+              <ShieldCheck className={"h-3.5 w-3.5 " + (rule?.auto_heal_on ? "text-cyan-700 dark:text-cyan-500" : "opacity-40")} />
               {rule
                 ? (rule.auto_heal_on ? ("Auto-heal ON · " + rule.retry_limit + " tries") : "Monitored · heal OFF")
                 : "Not monitored"}
@@ -603,7 +624,7 @@ export default function Services() {
           </Button>
 
           {isWorking ? (
-            <Button disabled className="h-9 px-4 text-[10px] font-black uppercase rounded-xl bg-blue-500/15 text-blue-400">
+            <Button disabled className="h-9 px-4 text-[10px] font-black uppercase rounded-xl bg-blue-500/15 text-blue-700 dark:text-blue-400">
               <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> Working…
             </Button>
           ) : isBlocked ? (
@@ -626,7 +647,7 @@ export default function Services() {
                 <Button
                   disabled={!canControl || hasDuplicateAgents || !selectedNode?.is_online}
                   onClick={() => doAction(svc, "stop")}
-                  className="h-9 px-4 text-[10px] font-black uppercase rounded-xl bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-600 hover:text-white disabled:opacity-40"
+                  className="h-9 px-4 text-[10px] font-black uppercase rounded-xl bg-red-500/10 text-red-700 dark:text-red-400 hover:bg-red-600 hover:text-white disabled:opacity-40"
                 >
                   <Square className="h-3 w-3 mr-2 fill-current" /> Stop
                 </Button>
@@ -634,7 +655,7 @@ export default function Services() {
                 <Button
                   disabled={!canControl || hasDuplicateAgents || !selectedNode?.is_online}
                   onClick={() => doAction(svc, "start")}
-                  className="h-9 px-4 text-[10px] font-black uppercase rounded-xl bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-40"
+                  className="h-9 px-4 text-[10px] font-black uppercase rounded-xl bg-emerald-700 text-white hover:bg-emerald-800 disabled:opacity-40"
                 >
                   <Play className="h-3 w-3 mr-2 fill-current" /> Start
                 </Button>
@@ -653,9 +674,9 @@ export default function Services() {
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
         <div>
           <h1 className="text-lg font-black text-slate-900 dark:text-white tracking-tight flex items-center gap-2 uppercase">
-            <Zap className="h-5 w-5 text-cyan-600 dark:text-cyan-400" /> Service Manager
+            <Zap className="h-5 w-5 text-cyan-700 dark:text-cyan-400" /> Service Manager
           </h1>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+          <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
             {lastScannedAt > 0 ? ("Last synced " + formatScanAgo(lastScannedAt)) : "On-demand service control & auto-heal watchdog"}
           </p>
         </div>
@@ -666,7 +687,7 @@ export default function Services() {
           <Button
             onClick={discover}
             disabled={isDiscovering || !selectedNode || !selectedNode?.is_online}
-            className="bg-cyan-600 hover:bg-cyan-500 text-white font-black text-[10px] uppercase tracking-widest h-10 px-6 rounded-xl disabled:opacity-40"
+            className="bg-cyan-700 hover:bg-cyan-800 text-white font-black text-[10px] uppercase tracking-widest h-10 px-6 rounded-xl disabled:opacity-40"
           >
             <RefreshCw className={"h-3.5 w-3.5 mr-2 " + (isDiscovering ? "animate-spin" : "")} />
             {isDiscovering ? "Discovering..." : "Discover"}
@@ -685,7 +706,7 @@ export default function Services() {
       )}
       {activeCmd && (
         <div className="flex items-center gap-3 bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 rounded-2xl px-4 py-3">
-          <RefreshCw className="h-4 w-4 text-blue-600 dark:text-blue-400 animate-spin" />
+          <RefreshCw className="h-4 w-4 text-blue-700 dark:text-blue-400 animate-spin" />
           <span className="text-xs font-bold text-blue-800 dark:text-blue-300">
             {(ACTION_VERB[activeCmd.action] || "Updating") + " " + activeCmd.service + "… waiting for agent OS confirmation"}
           </span>
@@ -697,7 +718,7 @@ export default function Services() {
         {chips.map((ch) => (
           <div key={ch.label} className="bg-white dark:bg-[#0B1120] border border-slate-200 dark:border-white/5 rounded-2xl p-4">
             <div className={"text-2xl font-black " + ch.c}>{ch.v}</div>
-            <div className="text-[9px] font-black uppercase tracking-widest text-slate-500 mt-1">{ch.label}</div>
+            <div className="text-[9px] font-black uppercase tracking-widest text-slate-600 mt-1">{ch.label}</div>
           </div>
         ))}
       </div>
@@ -706,7 +727,7 @@ export default function Services() {
       <div className="grid grid-cols-12 gap-6">
         {/* Node selector */}
         <div className="col-span-12 lg:col-span-3 space-y-3">
-          <h3 className="text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] px-2">Target Node</h3>
+          <h3 className="text-[10px] font-black text-slate-600 uppercase tracking-[0.2em] px-2">Target Node</h3>
           {nodes.map((node) => (
             <button
               key={node.id}
@@ -719,13 +740,13 @@ export default function Services() {
               }
             >
               <div className="flex items-center gap-3 min-w-0">
-                <Server className={"h-5 w-5 shrink-0 " + (node.is_online ? "text-cyan-600 dark:text-cyan-400" : "text-red-500")} />
+                <Server className={"h-5 w-5 shrink-0 " + (node.is_online ? "text-cyan-700 dark:text-cyan-400" : "text-red-700 dark:text-red-500")} />
                 <div className="flex flex-col min-w-0">
                   <span className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2 truncate">
                     {node.hostname}
                     {!node.is_online && <Badge variant="outline" className="text-[8px] h-4 px-1 bg-red-100 dark:bg-red-500/10 text-red-700 dark:text-red-500">OFFLINE</Badge>}
                   </span>
-                  <span className="text-[9px] font-mono text-slate-500 mt-0.5 truncate">{node.ip_address} · {node.os_type}</span>
+                  <span className="text-[9px] font-mono text-slate-600 mt-0.5 truncate">{node.ip_address} · {node.os_type}</span>
                 </div>
               </div>
               {selectedNode?.id === node.id && node.is_online && (
@@ -750,13 +771,13 @@ export default function Services() {
                 className={
                   "flex-1 flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all " +
                   (mainTab === tab.id
-                    ? "bg-cyan-500 text-white shadow-sm"
-                    : "text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5")
+                    ? "bg-cyan-700 text-white shadow-sm"
+                    : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5")
                 }
               >
                 <tab.icon className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">{tab.label}</span>
-                <span className={"text-[9px] font-medium " + (mainTab === tab.id ? "text-white/70" : "text-slate-400")}>
+                <span className={"text-[9px] font-medium " + (mainTab === tab.id ? "text-cyan-100" : "text-slate-600 dark:text-slate-400")}>
                   ({tab.desc})
                 </span>
               </button>
@@ -765,17 +786,17 @@ export default function Services() {
 
           {/* Tab descriptions */}
           {mainTab === "watchlist" && (
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 px-1">
+            <div className="text-[11px] text-slate-600 dark:text-slate-400 px-1">
               Services explicitly added to the watchdog. Use <strong>Recommended</strong> or <strong>All Services</strong> tab to add new ones.
             </div>
           )}
           {mainTab === "recommended" && (
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 px-1">
+            <div className="text-[11px] text-slate-600 dark:text-slate-400 px-1">
               Critical services detected on this node. Click <strong>+ Monitor</strong> to add to watchlist with safe defaults (Monitor-Only, no auto-heal).
             </div>
           )}
           {mainTab === "all" && (
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 px-1">
+            <div className="text-[11px] text-slate-600 dark:text-slate-400 px-1">
               Full OS service catalog ({services.length} services). Search by name to find specific services.
             </div>
           )}
@@ -783,7 +804,7 @@ export default function Services() {
           {/* Search bar (only for recommended + all tabs) */}
           {(mainTab === "recommended" || mainTab === "all") && (
             <div className="relative">
-              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-600 dark:text-slate-400" />
               <input
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
@@ -791,19 +812,19 @@ export default function Services() {
                 placeholder={mainTab === "all" ? "Search all services by name…" : "Filter recommended services…"}
               />
               {searchQuery && (
-                <button onClick={() => setSearchQuery("")} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs font-black">✕</button>
+                <button onClick={() => setSearchQuery("")} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-600 dark:text-slate-400 hover:text-slate-900 text-xs font-black">✕</button>
               )}
             </div>
           )}
 
           {/* Service list */}
           {!selectedNode ? (
-            <div className="py-20 text-center text-slate-500 font-bold uppercase tracking-widest text-sm bg-white dark:bg-[#0B1120] border border-slate-200 dark:border-white/5 rounded-[2rem]">
+            <div className="py-20 text-center text-slate-600 font-bold uppercase tracking-widest text-sm bg-white dark:bg-[#0B1120] border border-slate-200 dark:border-white/5 rounded-[2rem]">
               Select a node
             </div>
           ) : filtered.length === 0 ? (
             <div className="py-16 text-center bg-white dark:bg-[#0B1120] border border-slate-200 dark:border-white/5 rounded-[2rem] space-y-3">
-              <p className="text-slate-500 font-bold uppercase tracking-widest text-xs">
+              <p className="text-slate-600 font-bold uppercase tracking-widest text-xs">
                 {mainTab === "watchlist" && services.length === 0 && 'No services cached — click "Discover" to scan node'}
                 {mainTab === "watchlist" && services.length > 0 && "No monitored services yet — add some from Recommended or All Services"}
                 {mainTab === "recommended" && "No recommended services detected on this node"}
@@ -821,12 +842,12 @@ export default function Services() {
 
               {totalPages > 1 && (
                 <div className="flex items-center justify-between pt-3 px-2">
-                  <span className="text-[10px] font-bold uppercase tracking-widest text-slate-500">
+                  <span className="text-[10px] font-bold uppercase tracking-widest text-slate-600">
                     Showing {(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, filtered.length)} of {filtered.length}
                   </span>
                   <div className="flex items-center gap-2">
                     <Button variant="outline" size="sm" disabled={safePage <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))} className="h-8 text-[10px] font-black uppercase px-3">Prev</Button>
-                    <span className="text-[10px] font-black uppercase tracking-widest text-slate-400 px-2">Page {safePage} / {totalPages}</span>
+                    <span className="text-[10px] font-black uppercase tracking-widest text-slate-600 dark:text-slate-400 px-2">Page {safePage} / {totalPages}</span>
                     <Button variant="outline" size="sm" disabled={safePage >= totalPages} onClick={() => setPage((p) => Math.min(totalPages, p + 1))} className="h-8 text-[10px] font-black uppercase px-3">Next</Button>
                   </div>
                 </div>
@@ -858,7 +879,7 @@ export default function Services() {
                   if (k === "timeline" && detail) fetchTimeline(detail);
                   if (k === "logs" && detail && !logText) fetchLogs(detail);
                 }}
-                className={"text-[10px] font-black uppercase tracking-widest px-3 py-2 rounded-lg " + (detailTab === k ? "bg-cyan-100 dark:bg-cyan-500/20 text-cyan-700 dark:text-cyan-300" : "text-slate-500")}
+                className={"text-[10px] font-black uppercase tracking-widest px-3 py-2 rounded-lg " + (detailTab === k ? "bg-cyan-100 dark:bg-cyan-500/20 text-cyan-700 dark:text-cyan-300" : "text-slate-600")}
               >
                 {l}
               </button>
@@ -867,15 +888,18 @@ export default function Services() {
 
           {detailTab === "overview" && detail && (
             <div className="space-y-3 text-sm">
-              <div className="flex justify-between"><span className="text-slate-500 font-bold uppercase text-[10px] tracking-widest">Status</span><b>{(STATUS_META[effStatus(detail)] || STATUS_META.unknown).label}</b></div>
-              <div className="flex justify-between"><span className="text-slate-500 font-bold uppercase text-[10px] tracking-widest">Service Unit</span><b className="font-mono">{detail.name}</b></div>
-              <div className="flex justify-between"><span className="text-slate-500 font-bold uppercase text-[10px] tracking-widest">Startup Type</span><b className="uppercase">{detail.startType || "auto"}</b></div>
-              <div className="flex justify-between"><span className="text-slate-500 font-bold uppercase text-[10px] tracking-widest">Safety Tier</span><b>{getTier(detail.name)}</b></div>
-              <div className="flex justify-between"><span className="text-slate-500 font-bold uppercase text-[10px] tracking-widest">Node</span><b>{selectedNode?.hostname}</b></div>
-              <div className="flex justify-between"><span className="text-slate-500 font-bold uppercase text-[10px] tracking-widest">Policy version</span><b>{ruleMap[detail.name]?.version ?? "—"}</b></div>
-              <div className="flex justify-between"><span className="text-slate-500 font-bold uppercase text-[10px] tracking-widest">Desired state</span><b>{ruleMap[detail.name]?.desired_state?.replace(/_/g, " ") ?? "—"}</b></div>
+              <div className="flex justify-between"><span className="text-slate-600 font-bold uppercase text-[10px] tracking-widest">Status</span><b>{(STATUS_META[effStatus(detail)] || STATUS_META.unknown).label}</b></div>
+              <div className="flex justify-between"><span className="text-slate-600 font-bold uppercase text-[10px] tracking-widest">Service Unit</span><b className="font-mono">{detail.name}</b></div>
+              <div className="flex justify-between"><span className="text-slate-600 font-bold uppercase text-[10px] tracking-widest">Startup Type</span><b className="uppercase">{detail.startType || "auto"}</b></div>
+              <div className="flex justify-between"><span className="text-slate-600 font-bold uppercase text-[10px] tracking-widest">Safety Tier</span><b>{getTier(detail.name)}</b></div>
+              <div className="flex justify-between"><span className="text-slate-600 font-bold uppercase text-[10px] tracking-widest">Node</span><b>{selectedNode?.hostname}</b></div>
+              <div className="flex justify-between"><span className="text-slate-600 font-bold uppercase text-[10px] tracking-widest">Policy version</span><b>{ruleMap[detail.name]?.version ?? "—"}</b></div>
+              <div className="flex justify-between"><span className="text-slate-600 font-bold uppercase text-[10px] tracking-widest">Desired state</span><b>{ruleMap[detail.name]?.desired_state?.replace(/_/g, " ") ?? "—"}</b></div>
+              {ruleMap[detail.name]?.desired_state === "intentionally_stopped" && (
+                <div className="text-xs font-bold text-slate-600 dark:text-slate-300">Manually stopped — auto-heal will not restart this service until you start it again.</div>
+              )}
               {ruleMap[detail.name]?.maintenance_until > nowSec && (
-                <div className="flex items-center gap-2 text-yellow-600 dark:text-yellow-400 text-xs font-bold">
+                <div className="flex items-center gap-2 text-yellow-700 dark:text-yellow-400 text-xs font-bold">
                   <Clock className="h-4 w-4" /> Maintenance until {new Date(ruleMap[detail.name].maintenance_until * 1000).toLocaleString()}
                 </div>
               )}
@@ -918,21 +942,26 @@ export default function Services() {
                   rows={2} placeholder="Optional custom alert message…"
                 />
               </div>
-              <Button onClick={savePolicy} className="w-full bg-cyan-600 hover:bg-cyan-500 text-white font-black uppercase text-xs rounded-xl">
+              <Button onClick={savePolicy} className="w-full bg-cyan-700 hover:bg-cyan-800 text-white font-black uppercase text-xs rounded-xl">
                 Save Policy
               </Button>
+              {ruleMap[detail.name] && (
+                <Button onClick={deleteRule} variant="outline" className="w-full text-red-700 dark:text-red-400 border-red-300 dark:border-red-800 font-black uppercase text-xs rounded-xl">
+                  Remove Rule
+                </Button>
+              )}
             </div>
           )}
 
           {detailTab === "logs" && (
-            <div className="font-mono text-xs bg-slate-950 text-emerald-400 rounded-xl p-4 max-h-80 overflow-y-auto whitespace-pre-wrap">
+            <div className="font-mono text-xs bg-white dark:bg-slate-950 text-emerald-700 dark:text-emerald-400 rounded-xl p-4 max-h-80 overflow-y-auto whitespace-pre-wrap">
               {logLoading ? "Fetching logs from agent…" : (logText || "No log data")}
             </div>
           )}
 
           {detailTab === "timeline" && (
             <div className="space-y-2 max-h-80 overflow-y-auto">
-              {timeline.length === 0 && <p className="text-xs text-slate-500">No events yet.</p>}
+              {timeline.length === 0 && <p className="text-xs text-slate-600">No events yet.</p>}
               {timeline.map((ev: any) => {
                 let dText = "";
                 try {
@@ -945,9 +974,9 @@ export default function Services() {
                 return (
                   <div key={ev.id} className="flex items-center gap-3 text-xs border-b border-slate-100 dark:border-white/5 pb-2">
                     <Badge className="text-[8px] uppercase shrink-0">{ev.type}</Badge>
-                    <span className="text-slate-500 shrink-0">{new Date(ev.ts * 1000).toLocaleString()}</span>
+                    <span className="text-slate-600 shrink-0">{new Date(ev.ts * 1000).toLocaleString()}</span>
                     <span className="font-mono text-[11px] text-slate-700 dark:text-slate-300 truncate">{dText}</span>
-                    <span className="ml-auto text-slate-400 shrink-0">{ev.actor || "system"}</span>
+                    <span className="ml-auto text-slate-600 dark:text-slate-400 shrink-0">{ev.actor || "system"}</span>
                   </div>
                 );
               })}
@@ -964,14 +993,14 @@ export default function Services() {
             <DialogDescription className="text-xs">Every control command with its honest state. Failed ones can be retried.</DialogDescription>
           </DialogHeader>
           <div className="space-y-2">
-            {history.length === 0 && <p className="text-xs text-slate-500">No commands yet.</p>}
+            {history.length === 0 && <p className="text-xs text-slate-600">No commands yet.</p>}
             {history.map((c: any) => (
               <div key={c.cmd_id} className="flex items-center gap-3 text-xs border rounded-xl p-3">
                 <div className="flex-1 min-w-0">
                   <b className="uppercase">{c.action}</b> <span className="font-mono">{c.service}</span>
-                  <div className="text-slate-500">{new Date(c.created_at * 1000).toLocaleString()} · {c.requested_by || ""}</div>
+                  <div className="text-slate-600">{new Date(c.created_at * 1000).toLocaleString()} · {c.requested_by || ""}</div>
                   {(c.error || c.result) && (
-                    <div className={"text-[10px] font-mono mt-1 truncate " + (c.state === "FAILED" ? "text-red-500" : "text-slate-400")}>
+                    <div className={"text-[10px] font-mono mt-1 truncate " + (c.state === "FAILED" ? "text-red-700 dark:text-red-500" : "text-slate-600 dark:text-slate-400")}>
                       {c.error || c.result}
                     </div>
                   )}
@@ -990,11 +1019,11 @@ export default function Services() {
       <Dialog open={!!confirmBox} onOpenChange={(o) => { if (!o) { setConfirmBox(null); setTypedName(""); } }}>
         <DialogContent className="max-w-sm rounded-3xl">
           <DialogHeader>
-            <DialogTitle className="uppercase font-black flex items-center gap-2 text-red-600">
+            <DialogTitle className="uppercase font-black flex items-center gap-2 text-red-700 dark:text-red-600">
               <AlertTriangle className="h-5 w-5" /> Restricted service
             </DialogTitle>
             <DialogDescription className="text-xs font-bold">
-              <span className="text-cyan-600">{confirmBox?.svc?.name}</span> is RESTRICTED. Type its exact name to {confirmBox?.action} it.
+              <span className="text-cyan-700 dark:text-cyan-600">{confirmBox?.svc?.name}</span> is RESTRICTED. Type its exact name to {confirmBox?.action} it.
             </DialogDescription>
           </DialogHeader>
           <input
@@ -1006,7 +1035,7 @@ export default function Services() {
             <Button variant="outline" onClick={() => { setConfirmBox(null); setTypedName(""); }}>Abort</Button>
             <Button
               disabled={typedName !== confirmBox?.svc?.name}
-              className="bg-red-600 hover:bg-red-500 text-white"
+              className="bg-red-600 hover:bg-red-700 text-white"
               onClick={() => { const b = confirmBox; setConfirmBox(null); setTypedName(""); doAction(b.svc, b.action, true); }}
             >
               Confirm {confirmBox?.action}
@@ -1020,7 +1049,7 @@ export default function Services() {
         <DialogContent className="max-w-sm rounded-3xl">
           <DialogHeader>
             <DialogTitle className="uppercase font-black flex items-center gap-2">
-              <Clock className="h-5 w-5 text-yellow-500" /> Maintenance
+              <Clock className="h-5 w-5 text-yellow-700 dark:text-yellow-500" /> Maintenance
             </DialogTitle>
             <DialogDescription className="text-xs">Pause auto-healing for <b>{maintBox?.name}</b>. Auto-expires.</DialogDescription>
           </DialogHeader>
@@ -1043,7 +1072,7 @@ export default function Services() {
             />
           </div>
           <DialogFooter>
-            <Button onClick={doMaintenance} className="w-full bg-yellow-600 hover:bg-yellow-500 text-white font-black uppercase text-xs rounded-xl">Apply</Button>
+            <Button onClick={doMaintenance} className="w-full bg-yellow-700 hover:bg-yellow-800 text-white font-black uppercase text-xs rounded-xl">Apply</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

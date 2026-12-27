@@ -4,7 +4,7 @@ export const WARN_RAM = 85;
 export const CRIT_RAM = 90;
 export const WARN_DISK = 85;
 export const CRIT_DISK = 90;
-export const LATEST_AGENT = '1.0';
+export const LATEST_AGENT = '1.1';
 
 export function isCritical(cpu: number, ram: number, disk: number): boolean {
   return cpu >= CRIT_CPU || ram >= CRIT_RAM || disk >= CRIT_DISK;

@@ -1,11 +1,12 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
+from app.core.auth import get_current_user
 import sqlite3
 from app.api.settings import get_db
 from app.core.db import get_incident_audit_logs
 
 router = APIRouter(prefix="/api/v1/remediation", tags=["Automated Remediation"])
 @router.get("/policies")
-async def get_active_policies():
+async def get_active_policies(_auth: dict = Depends(get_current_user)):
     try:
         conn = get_db()
         conn.row_factory = sqlite3.Row
@@ -31,7 +32,7 @@ async def get_active_policies():
         print(f"Error fetching active policies: {e}")
         return []
 @router.get("/incidents")
-async def get_recent_incidents():
+async def get_recent_incidents(_auth: dict = Depends(get_current_user)):
     try:
         logs = get_incident_audit_logs()
         auto_heals = [

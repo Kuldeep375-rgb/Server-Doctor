@@ -19,10 +19,10 @@ const Toaster = ({ ...props }: ToasterProps) => {
       toastOptions={{
         classNames: {
           toast:
-            "group toast group-[.toaster]:bg-slate-900/90 group-[.toaster]:backdrop-blur-md group-[.toaster]:text-slate-100 group-[.toaster]:border-blue-500/30 group-[.toaster]:shadow-[0_0_15px_rgba(59,130,246,0.1)] group-[.toaster]:rounded-lg",
-          description: "group-[.toast]:text-slate-500 font-mono text-[10px]",
-          actionButton: "group-[.toast]:bg-blue-600 group-[.toast]:text-white font-bold group-[.toast]:hover:bg-blue-500 transition-all",
-          cancelButton: "group-[.toast]:bg-slate-800 group-[.toast]:text-slate-400",
+            "group toast group-[.toaster]:bg-white/95 dark:group-[.toaster]:bg-slate-900/90 group-[.toaster]:backdrop-blur-md group-[.toaster]:text-slate-900 dark:group-[.toaster]:text-slate-100 group-[.toaster]:border-blue-500/30 group-[.toaster]:shadow-[0_0_15px_rgba(59,130,246,0.1)] group-[.toaster]:rounded-lg",
+          description: "group-[.toast]:text-slate-600 font-mono text-[10px]",
+          actionButton: "group-[.toast]:bg-blue-600 group-[.toast]:text-white font-bold group-[.toast]:hover:bg-blue-700 transition-all",
+          cancelButton: "group-[.toast]:bg-slate-100 dark:group-[.toast]:bg-slate-800 group-[.toast]:text-slate-600 dark:group-[.toast]:text-slate-400",
         },
       }}
       {...props}

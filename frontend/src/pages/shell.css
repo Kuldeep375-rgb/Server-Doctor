@@ -1,0 +1,57 @@
+.sdShell {
+  --canvas:#F4F7FB; --surface:#fff; --ink:#0F172A; --sub:#475569;
+  --stroke:#D6DFEA; --hover:#EAF0F6; --brand:#00677B; --tint:#D9F5FA;
+  background:var(--canvas); color:var(--ink); min-height:100dvh;
+  font:400 14px/20px Inter,"Segoe UI",system-ui,sans-serif;
+}
+.dark .sdShell {
+  --canvas:#060D19; --surface:#0B1120; --ink:#F1F5F9; --sub:#98ABC3;
+  --stroke:#25354B; --hover:#16253B; --brand:#22D3EE; --tint:#103442;
+}
+.sdRail,.sdDrawer {width:224px;overflow:auto;background:var(--surface);border-right:1px solid var(--stroke)}
+.sdRail {position:fixed;inset:0 auto 0 0}
+.sdBody {margin-left:224px;min-width:0}
+.sdTop,.sdBrand {height:60px;display:flex;align-items:center;gap:12px;background:var(--surface);border-bottom:1px solid var(--stroke)}
+.sdBrand {padding-inline:16px;font-size:17px;font-weight:700}
+.sdTop {padding-inline:24px;position:sticky;top:0;z-index:20}
+.sdContent {max-width:1600px;margin:auto;padding:24px 24px 32px}
+.sdContent .sdv {padding:0;background:transparent}
+.sdShell :is(.sdRail,.sdTop,.sdDrawer,.sdPicker) :is(a,button,summary) {
+  display:flex;align-items:center;min-height:40px;min-width:36px;gap:10px;
+  cursor:pointer;border-radius:8px;color:inherit;padding:8px 10px;text-decoration:none;
+  font-size:14px;font-weight:500;text-transform:none;letter-spacing:normal;
+}
+.sdShell :is(.sdRail,.sdTop,.sdDrawer,.sdPicker) :is(a,button,summary):hover {background:var(--hover)}
+.sdShell :is(.sdRail,.sdTop,.sdDrawer,.sdPicker) :focus-visible {outline:2px solid var(--brand);outline-offset:2px}
+.sdShell :is(.sdRail,.sdDrawer) nav section {margin:20px 12px;display:grid;gap:4px}
+.sdShell :is(.sdRail,.sdDrawer) nav h2 {font:600 12px/18px Inter,system-ui,sans-serif;letter-spacing:.06em;color:var(--sub);padding:0 10px 4px;text-transform:uppercase}
+.sdShell .sdNavItem {width:100%;text-align:left}
+.sdShell .sdNavItem svg {flex-shrink:0}
+.sdShell .sdNavChildren {padding-left:16px}
+.sdShell :is(.sdRail,.sdDrawer) nav :is([aria-current=page],[data-selected=true]) {
+  background:var(--tint);color:var(--brand);font-weight:600;box-shadow:inset 3px 0 var(--brand)
+}
+.sdTop details {position:relative}
+.sdTop summary {list-style:none}
+.sdTop summary span {max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sdShell .sdTop .sdMobile {display:none}
+.sdTop .sdSearch {width:min(360px,45vw);margin-right:auto;border:1px solid var(--stroke)}
+.sdSearch kbd {margin-left:auto;color:var(--sub)}
+.sdAccount,.sdShell dialog {background:var(--surface);color:var(--ink);border:1px solid var(--stroke);padding:16px}
+.sdAccount,.sdPicker {border-radius:12px;box-shadow:0 12px 32px #0003}
+.sdAccount {position:absolute;right:0;top:100%;width:220px}
+.sdAccount select,.sdPicker input {display:block;width:100%;min-width:0;background:var(--canvas);color:var(--ink);border:1px solid var(--sub);padding:8px;border-radius:8px;margin-block:6px}
+.sdShell dialog::backdrop {background:#02061799}
+.sdShell .sdDrawer {margin:0;height:100dvh;max-height:100dvh;padding:0}
+.sdDrawer>button {margin-left:auto}
+.sdPicker {margin:auto;width:min(480px,94vw);max-height:75dvh;overflow:auto}
+.sdPicker>div {display:flex;align-items:center}
+@media(min-width:1600px){.sdContent{padding-inline:32px}}
+@media(max-width:1023px){
+  .sdRail{display:none}.sdBody{margin-left:0}.sdShell .sdTop .sdMobile{display:flex}
+  .sdContent{padding:20px}.sdTop{padding-inline:12px;gap:4px}
+}
+@media(max-width:639px){
+  .sdContent{padding:16px}.sdTop summary span,.sdTop kbd{display:none}
+  .sdTop .sdSearch{width:auto}.sdShell .sdTop summary{gap:2px}
+}

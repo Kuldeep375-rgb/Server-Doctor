@@ -1,19 +1,38 @@
 import { useState, useEffect } from "react";
-import { Building2, Calendar, Server, Key, Users, CheckCircle2, AlertTriangle, RefreshCw } from "lucide-react";
+import { Building2, Calendar, Server, Key, Users, CheckCircle2, XCircle, AlertTriangle, RefreshCw, ShieldCheck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
+import { API_BASE as BACKEND_URL, authHeaders } from "@/lib/api";
+
+// Phase 3 (licence honesty, blueprint section 10.8) as amended by
+// Workstream B (2026-11-18) and Round 4 (2026-11-21): this page shows
+// the licence exactly as the backend reports it, mirroring the
+// License Manager client form — software key and hardware key in FULL,
+// unmasked (owner order: no masking anywhere), software, mode, no. of
+// licenses, installation date, valid upto, and status as Active (green
+// tick) / Inactive (red tick). It never claims enforcement that does
+// not exist. Activation is a hard gate by owner order: an unactivated,
+// expired, revoked or grace-exhausted server cannot sign in or use
+// the panel until it is activated again.
+
+const STATUS_LABEL: Record<string, string> = {
+  ACTIVE: "Active",
+  GRACE: "In grace period",
+  EXPIRED: "Expired — access locked until renewed",
+  REVOKED: "Revoked — access locked until reactivated",
+  UNLICENSED: "Not activated — access locked",
+  LOCKED: "Inactive — access locked",
+};
 
 export default function LicenseManager() {
   const [licData, setLicData] = useState<any>({});
   const [isLoading, setIsLoading] = useState(true);
   const [isUpdating, setIsUpdating] = useState(false);
 
-  const BACKEND_URL = `http://${window.location.hostname}:8001`;
-
   const fetchLicenseData = async () => {
     try {
-      const res = await fetch(`${BACKEND_URL}/api/v1/license/status`);
+      const res = await fetch(`${BACKEND_URL}/api/v1/license/status`, { headers: authHeaders() });
       const data = await res.json();
       setLicData(data);
       setIsLoading(false);
@@ -27,12 +46,11 @@ export default function LicenseManager() {
     fetchLicenseData();
   }, []);
 
-  // 🟢 FORMAT DATE TO DD-MM-YYYY
   const formatDate = (dateString: string) => {
     if (!dateString || dateString === "-") return "-";
     try {
       const d = new Date(dateString);
-      if (isNaN(d.getTime())) return dateString; // Return original if parsing fails
+      if (isNaN(d.getTime())) return dateString;
       const day = String(d.getDate()).padStart(2, '0');
       const month = String(d.getMonth() + 1).padStart(2, '0');
       const year = d.getFullYear();
@@ -42,101 +60,98 @@ export default function LicenseManager() {
     }
   };
 
-  // 🟢 UPDATE BUTTON ACTION
-  const handleUpdateVault = async () => {
+  const handleSync = async () => {
     setIsUpdating(true);
-    toast.loading("Updating license parameters from portal...");
-
     try {
       const res = await fetch(`${BACKEND_URL}/api/v1/license/sync`, { method: "POST" });
       const data = await res.json();
       toast.dismiss();
-
-      if (res.ok && data.status !== "LOCKED") {
-        toast.success("License Updated Successfully!");
-        await fetchLicenseData(); // Immediate UI Refresh
-      } else if (data.status === "LOCKED") {
-        toast.error("Alert: License has been Suspended/Locked!");
-        setTimeout(() => { window.location.href = "/register"; }, 1500);
-      } else {
-        toast.info(data.message || "Update skipped.");
-      }
+      // The sync is optional: when the licence server cannot be reached
+      // the backend says so honestly and nothing changes. That is not an
+      // error state — monitoring was never at risk.
+      toast.info(data.message || "Sync finished.");
+      await fetchLicenseData();
     } catch (error) {
       toast.dismiss();
-      toast.error("Connection Failed. Retaining local data.");
+      toast.error("Connection failed. Local licence data is unchanged.");
     } finally {
       setIsUpdating(false);
     }
   };
 
-  if (isLoading) return <div className="p-10 text-slate-400 font-mono text-sm uppercase">Loading Secure Vault...</div>;
+  if (isLoading) return <div className="p-10 text-slate-600 dark:text-slate-400 font-mono text-sm uppercase">Loading licence status...</div>;
 
-  const isLocked = licData.status !== "ACTIVE";
+  const status = licData.status || "UNLICENSED";
+  const isHealthy = status === "ACTIVE";
+  const warnings = licData.warnings || [];
 
   return (
     <div className="pb-10 transition-colors duration-500 w-full mt-4">
-      <div className={`bg-white dark:bg-[#0B1120] border ${isLocked ? 'border-red-500/50 shadow-[0_0_15px_rgba(239,68,68,0.2)]' : 'border-slate-200 dark:border-slate-800'} rounded-2xl p-8 shadow-sm dark:shadow-xl relative transition-colors duration-500`}>
+      <div className="bg-white dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm dark:shadow-xl relative transition-colors duration-500">
 
         {/* Header */}
-        <div className="flex justify-between items-center mb-8 border-b border-slate-200 dark:border-slate-800/60 pb-4">
+        <div className="flex justify-between items-center mb-4 border-b border-slate-200 dark:border-slate-800/60 pb-3">
            <h2 className="text-lg font-black text-slate-900 dark:text-white uppercase tracking-widest flex items-center gap-3">
-             <Key className={`h-5 w-5 ${isLocked ? 'text-red-500' : 'text-cyan-600 dark:text-cyan-500'}`} />
-             {isLocked ? "Software Registration" : "License Vault"}
+             <Key className="h-5 w-5 text-cyan-700 dark:text-cyan-500" />
+             Licence
            </h2>
-           <Badge className={`${isLocked ? 'bg-red-50 text-red-700 border-red-200 dark:bg-red-500/10 dark:text-red-400 dark:border-red-500/20' : 'bg-green-50 text-green-700 border-green-200 dark:bg-green-500/10 dark:text-green-400 dark:border-green-500/20'} px-4 py-1.5 font-black text-[10px] uppercase tracking-widest transition-colors duration-500`}>
-              {isLocked ? <AlertTriangle className="h-3.5 w-3.5 mr-2 inline" /> : <CheckCircle2 className="h-3.5 w-3.5 mr-2 inline" />}
-              {isLocked ? "Unregistered / Locked" : "Verified & Active"}
+           <Badge className={`${isHealthy ? 'bg-green-50 text-green-700 border-green-200 dark:bg-green-500/10 dark:text-green-400 dark:border-green-500/20' : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/10 dark:text-amber-400 dark:border-amber-500/20'} px-4 py-1.5 font-black text-[10px] uppercase tracking-widest transition-colors duration-500`}>
+              {isHealthy ? <CheckCircle2 className="h-3.5 w-3.5 mr-2 inline" /> : <AlertTriangle className="h-3.5 w-3.5 mr-2 inline" />}
+              {STATUS_LABEL[status] || status}
            </Badge>
         </div>
 
-        {/* Warning Banner if Locked */}
-        {isLocked && (
-           <div className="mb-6 p-4 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 rounded-xl">
-             <p className="text-sm font-bold text-red-800 dark:text-red-400 flex items-center gap-2">
-               ⚠️ Your Server Doctor instance is currently LOCKED. Go to the registration page to reactivate.
-             </p>
-           </div>
-        )}
+        {/* Usage warnings at 80% / 95% */}
+        {warnings.map((w: any, i: number) => (
+          <div key={i} className="mb-6 p-4 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 rounded-xl">
+            <p className="text-sm font-bold text-amber-800 dark:text-amber-400 flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0" /> {w.message}
+            </p>
+          </div>
+        ))}
 
-        {/* Grid for Data */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-           {!isLocked && (
-             <>
-               <DataBlock icon={<Building2 className="h-4 w-4 text-cyan-600 dark:text-cyan-500" />} label="Registered Company" value={licData.company || "N/A"} />
-               <DataBlock icon={<Calendar className="h-4 w-4 text-cyan-600 dark:text-cyan-500" />} label="Registered Date" value={formatDate(licData.reg_date)} />
-               <DataBlock icon={<Calendar className="h-4 w-4 text-cyan-600 dark:text-cyan-500" />} label="Valid Upto Date" value={formatDate(licData.expiry)} />
-               <DataBlock icon={<Users className="h-4 w-4 text-cyan-600 dark:text-cyan-500" />} label="No. of Licenses" value={licData.max_nodes || "1"} />
-             </>
-           )}
-
-           <div className={`p-5 bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 rounded-xl flex flex-col justify-center ${isLocked ? 'lg:col-span-1' : ''}`}>
-             <div className="text-[10px] font-black text-slate-500 uppercase tracking-widest flex items-center gap-2 mb-2">
-               <Server className="h-4 w-4 text-cyan-600 dark:text-cyan-500" /> Hardware Key
+        {/* Licence details — the same simple fields as the License
+            Manager client form (Round 4, 2026-11-21): full unmasked
+            keys, software, mode, no. of licenses, installation date,
+            valid upto, status. No extra sections. */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+           <div className="p-3.5 bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 rounded-xl flex flex-col justify-center">
+             <div className="text-[10px] font-black text-slate-600 uppercase tracking-widest flex items-center gap-2 mb-2">
+               <Key className="h-4 w-4 text-cyan-700 dark:text-cyan-500" /> Software Key
              </div>
-             <div className="text-xs font-mono font-bold text-slate-900 dark:text-slate-300 truncate">{licData.hw_key || "-"}</div>
+             <div className="text-xs font-mono font-bold text-cyan-700 dark:text-cyan-400 break-all">{licData.software_key || "-"}</div>
            </div>
 
-           <div className={`p-5 bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 rounded-xl flex flex-col justify-center ${isLocked ? 'lg:col-span-2' : ''}`}>
-             <div className="text-[10px] font-black text-slate-500 uppercase tracking-widest flex items-center gap-2 mb-2">
-               <Key className="h-4 w-4 text-cyan-600 dark:text-cyan-500" /> Software Key
+           <div className="p-3.5 bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 rounded-xl flex flex-col justify-center">
+             <div className="text-[10px] font-black text-slate-600 uppercase tracking-widest flex items-center gap-2 mb-2">
+               <Server className="h-4 w-4 text-cyan-700 dark:text-cyan-500" /> Hardware Key
              </div>
-             <div className="text-xs font-mono font-bold text-cyan-600 dark:text-cyan-400 truncate">{licData.lic_key || "-"}</div>
+             <div className="text-xs font-mono font-bold text-slate-900 dark:text-slate-300 break-all">{licData.hardware_key || licData.hw_key || "-"}</div>
            </div>
+
+           <DataBlock icon={<Server className="h-4 w-4 text-cyan-700 dark:text-cyan-500" />} label="Software" value={licData.software || "Server Doctor"} />
+           <DataBlock icon={<ShieldCheck className="h-4 w-4 text-cyan-700 dark:text-cyan-500" />} label="Mode" value={licData.software_mode || "-"} />
+           <DataBlock icon={<Users className="h-4 w-4 text-cyan-700 dark:text-cyan-500" />} label="No. of licenses" value={licData.no_of_licenses ?? licData.node_limit ?? "-"} />
+           <DataBlock icon={<Building2 className="h-4 w-4 text-cyan-700 dark:text-cyan-500" />} label="Licensed to" value={licData.company || (status === "UNLICENSED" ? "Not activated" : "N/A")} />
+           <DataBlock icon={<Calendar className="h-4 w-4 text-cyan-700 dark:text-cyan-500" />} label="Installation date" value={formatDate(licData.installation_date || licData.reg_date)} />
+           <DataBlock icon={<Calendar className="h-4 w-4 text-cyan-700 dark:text-cyan-500" />} label="Valid upto" value={formatDate(licData.valid_upto || licData.expiry)} />
         </div>
 
-        {/* 🟢 CLEAN UPDATE BUTTON */}
-        {!isLocked && (
-          <div className="mt-8 pt-6 border-t border-slate-200 dark:border-slate-800/60 flex justify-end">
-             <Button
-              onClick={handleUpdateVault}
-              disabled={isUpdating}
-              className="bg-cyan-600 hover:bg-cyan-500 text-white font-black text-[10px] uppercase tracking-widest h-11 px-8 rounded-xl transition-all shadow-md flex items-center"
-             >
-                <RefreshCw className={`h-4 w-4 mr-2 ${isUpdating ? 'animate-spin' : ''}`} />
-                {isUpdating ? 'Updating...' : 'Update'}
-             </Button>
-          </div>
+        {status === "GRACE" && licData.grace_ends && (
+          <div className="text-[11px] text-slate-600 mt-3">Grace period ends {formatDate(licData.grace_ends)} ({licData.grace_days_remaining ?? 0} days left)</div>
         )}
+
+        {/* Actions */}
+        <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800/60 flex justify-end items-center flex-wrap gap-3">
+           <Button
+            onClick={handleSync}
+            disabled={isUpdating}
+            className="bg-cyan-700 hover:bg-cyan-800 text-white font-extrabold text-sm uppercase tracking-wider h-9 px-5 rounded-lg transition-all shadow-md flex items-center"
+           >
+              <RefreshCw className={`h-4 w-4 mr-2 ${isUpdating ? 'animate-spin' : ''}`} />
+              {isUpdating ? 'Updating...' : 'Update'}
+           </Button>
+        </div>
 
       </div>
     </div>
@@ -145,8 +160,8 @@ export default function LicenseManager() {
 
 function DataBlock({ icon, label, value }: any) {
    return (
-      <div className="p-5 bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 rounded-xl flex flex-col justify-center">
-         <div className="text-[10px] font-black text-slate-500 uppercase tracking-widest flex items-center gap-2 mb-2">
+      <div className="p-3.5 bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 rounded-xl flex flex-col justify-center">
+         <div className="text-[10px] font-black text-slate-600 uppercase tracking-widest flex items-center gap-2 mb-2">
            {icon} {label}
          </div>
          <div className="text-sm font-black text-slate-900 dark:text-white font-mono truncate">{value}</div>
