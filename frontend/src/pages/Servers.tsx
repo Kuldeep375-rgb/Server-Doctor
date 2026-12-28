@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from "react";
 import axios from "axios";
-import { useNavigate, useLocation } from "react-router-dom";
+import { Link, useNavigate, useLocation } from "react-router-dom";
 import { Server, Activity, AlertTriangle, Plus, Power, RotateCw, Cpu, Database, HardDrive, Trash2, LineChart, DownloadCloud, Download, Clock, Search, Monitor, Terminal, Loader2, AlertCircle, Lock, X, ArrowUpDown, Zap } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,6 +14,51 @@ import { useAuth } from "@/context/AuthContext";
 import { isCritical } from "@/lib/thresholds";
 import { API_BASE } from "@/lib/api";
 
+
+function nodeState(node: any): string {
+  return (node.derived_state || "unknown").toLowerCase();
+}
+
+// Manual refreshes and scheduled reads share one request per resource.
+function useVisiblePoll(read: (signal: AbortSignal) => Promise<void>, delay: number, key: string | null) {
+  const refresh = useRef<() => void>(() => {});
+  useEffect(() => {
+    if (key === null) return;
+    let active: AbortController | undefined;
+    let timer: number | undefined;
+    let stopped = false;
+    async function run() {
+      if (stopped || active || document.hidden) return;
+      window.clearTimeout(timer);
+      active = new AbortController();
+      try {
+        await read(active.signal);
+      } finally {
+        const aborted = active.signal.aborted;
+        active = undefined;
+        if (!stopped && !document.hidden) {
+          if (aborted) void run();
+          else if (delay) timer = window.setTimeout(run, delay);
+        }
+      }
+    }
+    function visibility() {
+      window.clearTimeout(timer);
+      if (document.hidden) active?.abort();
+      else void run();
+    }
+    refresh.current = run;
+    document.addEventListener("visibilitychange", visibility);
+    void run();
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+      active?.abort();
+      document.removeEventListener("visibilitychange", visibility);
+    };
+  }, [key, delay]);
+  return () => refresh.current();
+}
 
 export default function Servers() {
   const { user, token } = useAuth();
@@ -95,41 +140,39 @@ export default function Servers() {
     return () => observer.disconnect();
   }, []);
 
-  const fetchSeqRef = useRef(0);
-
-  const fetchNodes = async () => {
-    const seq = ++fetchSeqRef.current;
+  const fetchNodes = useVisiblePoll(async signal => {
     try {
-      const response = await axios.get(`${API_BASE}/api/v1/nodes`, { headers: authHeaders(), timeout: 12000 });
-      if (seq !== fetchSeqRef.current) return;
+      const response = await axios.get(`${API_BASE}/api/v1/nodes`, { signal, headers: authHeaders(), timeout: 12000 });
+      if (signal.aborted) return;
       setNodes(Array.isArray(response.data) ? response.data : []);
       try { sessionStorage.setItem('sd_nodes_cache', JSON.stringify(response.data)); } catch {}
       setFetchError(false);
     } catch (error) {
-      if (seq !== fetchSeqRef.current) return;
+      if (signal.aborted) return;
       console.error("Server Doctor Sync Offline!", error);
       setFetchError(true);
     } finally {
-      if (seq === fetchSeqRef.current) setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  };
+  }, 3000, token);
 
-  const fetchTags = async () => {
+  useVisiblePoll(async signal => {
     try {
-      const res = await axios.get(`${API_BASE}/api/v1/nodes/fleet/tags`, { headers: authHeaders(), timeout: 12000 });
-      setTags(res.data.tags || {});
+      const res = await axios.get(`${API_BASE}/api/v1/nodes/fleet/tags`, { signal, headers: authHeaders(), timeout: 12000 });
+      if (!signal.aborted) setTags(res.data.tags || {});
     } catch (e) { /* tags optional — leave empty on failure */ }
-  };
+  }, 0, token);
 
-  const fetchLicenseUsage = async () => {
+  const fetchLicenseUsage = useVisiblePoll(async signal => {
     try {
-      const res = await axios.get(`${API_BASE}/api/v1/nodes/fleet/license-usage`, { headers: authHeaders(), timeout: 12000 });
+      const res = await axios.get(`${API_BASE}/api/v1/nodes/fleet/license-usage`, { signal, headers: authHeaders(), timeout: 12000 });
+      if (signal.aborted) return;
       setLicUsed(res.data.used || 0);
       setLicMax(res.data.max_nodes || 1);
       setLicEnrollLimit(res.data.enrollment_limit || res.data.max_nodes || 1);
       setLicWarning((res.data.warnings && res.data.warnings[0] && res.data.warnings[0].message) || "");
     } catch (e) { /* meter optional */ }
-  };
+  }, 30000, token);
 
   // Backend contract: upgrade endpoints return
   //   results[] {node_id, state: queued|pending_offline|already_queued|
@@ -255,43 +298,30 @@ export default function Servers() {
   useEffect(() => {
     try {
       const params = new URLSearchParams(location.search || window.location.search);
-      const _q = params.get('search');
-      if (_q !== null) setSearch(_q);
+      const _q = params.get('node_id') ?? params.get('search');
+      setSearch(_q ?? '');
+      if (params.has('node_id')) {
+        setStatusFilter('ALL');
+        setOsFilter('ALL');
+        setGroupFilter('ALL');
+      }
       const _st = (params.get('status') || '').toUpperCase();
       if (_st === 'ONLINE' || _st === 'OFFLINE' || _st === 'ALL') setStatusFilter(_st as any);
     } catch { /* ignore */ }
   }, [location.search]);
 
-  useEffect(() => {
-    if (!token && !localStorage.getItem("sd_token") && !localStorage.getItem("token")) return;
-    fetchNodes();
-    fetchTags();
-    fetchLicenseUsage();
-
-    const interval = setInterval(fetchNodes, 3000);
-    const licInterval = setInterval(fetchLicenseUsage, 30000);
-    return () => { clearInterval(interval); clearInterval(licInterval); };
-  }, [token]);
-
-  useEffect(() => {
-    if (!analyticsOpen || !selectedNode) return;
-    const fetchNodeStats = async () => {
-      try {
-        const res = await axios.get(`${API_BASE}/api/v1/nodes/${selectedNode.id}/stats?range=${timeRange}`, { headers: authHeaders(), timeout: 12000 });
-        setNodeGraphData(prev => {
-            if (JSON.stringify(prev) === JSON.stringify(res.data)) return prev;
-            return res.data;
-        });
-      } catch (e) { console.error("Failed to fetch node stats"); }
-    };
-
-    fetchNodeStats();
-
-    let interval: any;
-    if (timeRange === 'live') interval = setInterval(fetchNodeStats, 5000);
-
-    return () => clearInterval(interval);
-  }, [analyticsOpen, selectedNode, timeRange]);
+  const statsPath = analyticsOpen && selectedNode
+    ? `${API_BASE}/api/v1/nodes/${encodeURIComponent(selectedNode.id)}/stats?range=${timeRange}`
+    : null;
+  useVisiblePoll(async signal => {
+    if (!statsPath) return;
+    try {
+      const res = await axios.get(statsPath, { signal, headers: authHeaders(), timeout: 12000 });
+      if (!signal.aborted) setNodeGraphData(res.data);
+    } catch {
+      if (!signal.aborted) setNodeGraphData([]);
+    }
+  }, timeRange === 'live' ? 5000 : 0, statsPath && token ? statsPath + token : null);
 
   const formatRelativeTime = (dateString: string) => {
     if (!dateString) return "Never";
@@ -439,11 +469,11 @@ export default function Servers() {
     sortedNodes.forEach((n: any) => {
       lines.push([
         n.hostname || "", n.id || "", n.ip_address || "", n.os_type || "",
-        ((n.derived_state || (n.is_online ? "online" : "offline")).toLowerCase() === "online" ? "ONLINE" : "OFFLINE"), tags[n.id] || "",
+        (nodeState(n) === "online" ? "ONLINE" : "OFFLINE"), tags[n.id] || "",
         n.agent_version || "legacy",
-        (n.derived_state || (n.is_online ? "online" : "offline")).toLowerCase() === "online" ? (n.cpu_usage ?? n.cpu ?? 0) : 0,
-        (n.derived_state || (n.is_online ? "online" : "offline")).toLowerCase() === "online" ? (n.ram_usage ?? n.ram ?? 0) : 0,
-        (n.derived_state || (n.is_online ? "online" : "offline")).toLowerCase() === "online" ? (n.disk_usage ?? n.disk ?? 0) : 0,
+        nodeState(n) === "online" ? (n.cpu_usage ?? n.cpu ?? "—") : "—",
+        nodeState(n) === "online" ? (n.ram_usage ?? n.ram ?? "—") : "—",
+        nodeState(n) === "online" ? (n.disk_usage ?? n.disk ?? "—") : "—",
         n.uptime || "", n.last_heartbeat || ""
       ]);
     });
@@ -462,9 +492,10 @@ export default function Servers() {
     toast.success(`Fleet CSV exported (${sortedNodes.length} nodes)`);
   };
 
+  const exactId = new URLSearchParams(location.search).get("node_id");
   const filteredNodes = nodes.filter((node: any) => {
     const q = search.trim().toLowerCase();
-    const matchesSearch = !q ||
+    const matchesSearch = exactId && search === exactId ? node.id === exactId : !q ||
       (node.hostname || "").toLowerCase().includes(q) ||
       (node.ip_address || "").toLowerCase().includes(q) ||
       (node.id || "").toLowerCase().includes(q) ||
@@ -473,10 +504,10 @@ export default function Servers() {
     // unknown / offline) from last-seen timestamps, never on a stale
     // is_online flag alone. A node that stops reporting is STALE,
     // then UNKNOWN — it never shows as ONLINE.
-    const displayState = (n: any) => (n.derived_state || (n.is_online ? 'online' : 'offline')).toLowerCase();
+
     // Display rule: stale/unknown IS offline on screen, so the
     // OFFLINE filter must include them (never hide a silent node).
-    const matchesStatus = statusFilter === 'ALL' || (statusFilter === 'ONLINE' ? displayState(node) === 'online' : displayState(node) !== 'online');
+    const matchesStatus = statusFilter === 'ALL' || (statusFilter === 'ONLINE' ? nodeState(node) === 'online' : nodeState(node) !== 'online');
     const matchesOs = osFilter === 'ALL' || (node.os_type || "").toUpperCase().includes(osFilter);
     const nodeTag = tags[node.id] || "";
     const matchesGroup = groupFilter === 'ALL' || (groupFilter === 'UNTAGGED' ? !nodeTag : nodeTag === groupFilter);
@@ -492,7 +523,7 @@ export default function Servers() {
       // Phase 4: sort by derived liveness rank — online first, then
       // stale, unknown, offline last — so silent nodes never sort
       // above healthy ones.
-      case 'status': { const _rank = (s: string) => ({ online: 4, reporting_late: 3, unreachable: 2, unknown: 1, clock_error: 0, offline: 0 } as any)[(s || '').toLowerCase()] ?? 0; va = _rank(a.derived_state || (a.is_online ? 'online' : 'offline')); vb = _rank(b.derived_state || (b.is_online ? 'online' : 'offline')); break; }
+      case 'status': { const _rank = (s: string) => ({ online: 4, reporting_late: 3, unreachable: 2, unknown: 1, clock_error: 0, offline: 0 } as any)[(s || '').toLowerCase()] ?? 0; va = _rank(nodeState(a)); vb = _rank(nodeState(b)); break; }
       case 'sync': va = new Date(a.last_heartbeat || 0).getTime(); vb = new Date(b.last_heartbeat || 0).getTime(); break;
       default: va = (a.hostname || "").toLowerCase(); vb = (b.hostname || "").toLowerCase();
     }
@@ -524,11 +555,11 @@ export default function Servers() {
     // Phase 4: only a node with fresh data can be HIGH LOAD. A stale
     // or unknown node shows its liveness state, never a load badge
     // computed from old numbers.
-    const _state = (node.derived_state || (node.is_online ? 'online' : 'offline')).toLowerCase();
+    const _state = nodeState(node);
     if (_state !== 'online') return false;
-    const cpu = node.cpu_usage || node.cpu || 0;
-    const ram = node.ram_usage || node.ram || 0;
-    const disk = node.disk_usage || node.disk || 0;
+    const cpu = node.cpu_usage ?? node.cpu ?? 0;
+    const ram = node.ram_usage ?? node.ram ?? 0;
+    const disk = node.disk_usage ?? node.disk ?? 0;
     return isCritical(cpu, ram, disk);
   };
 
@@ -717,7 +748,7 @@ export default function Servers() {
         {!loading && pagedNodes.map((node: any) => {
           const critical = isNodeCritical(node);
           // Display rule: derived stale/unknown shows as Offline everywhere.
-          const _ds = (node.derived_state || (node.is_online ? 'online' : 'offline')).toLowerCase();
+          const _ds = nodeState(node);
           const _online = _ds === 'online';
           const borderClass = critical
             ? 'border-amber-300 dark:border-amber-500/40'
@@ -745,7 +776,9 @@ export default function Servers() {
                   </div>
                   <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                          <h3 className="text-xs font-black break-all min-w-0 text-slate-900 dark:text-white uppercase italic transition-colors duration-500">{node.hostname}</h3>
+                          <h3 className="text-xs font-black break-all min-w-0 text-slate-900 dark:text-white uppercase italic transition-colors duration-500">
+                            <Link className="hover:underline" to={`/servers?node_id=${encodeURIComponent(node.id)}`}>{node.hostname}</Link>
+                          </h3>
                           <Badge title={node.state_reason || ''} className={`text-[7px] font-black uppercase transition-colors duration-500 ${_ds === 'online' ? 'bg-green-100 dark:bg-green-500/20 text-green-700 dark:text-green-400' : _ds === 'reporting_late' ? 'bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-400' : 'bg-red-100 dark:bg-red-500/20 text-red-700 dark:text-red-400'}`}>
                               {_ds === 'online' ? 'ONLINE' : _ds === 'reporting_late' ? 'REPORTING LATE' : _ds === 'unreachable' ? 'UNREACHABLE' : _ds === 'clock_error' ? 'CLOCK ERROR' : 'UNKNOWN'}
                           </Badge>
@@ -812,9 +845,9 @@ export default function Servers() {
 
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 flex-[3_1_540px] min-w-0">
               <div className="grid grid-cols-3 gap-3 flex-[1_1_290px] min-w-[250px]">
-                  <MetricColumn icon={<Cpu className="h-3 w-3" />} label="CPU" value={`${_online ? (node.cpu_usage || node.cpu || 0) : 0}%`} percent={_online ? (node.cpu_usage || node.cpu || 0) : 0} color="bg-cyan-500" />
-                  <MetricColumn icon={<Database className="h-3 w-3" />} label="RAM" value={`${_online ? (node.ram_usage || node.ram || 0) : 0}%`} percent={_online ? (node.ram_usage || node.ram || 0) : 0} color="bg-purple-500" />
-                  <MetricColumn icon={<HardDrive className="h-3 w-3" />} label="DISK" value={`${_online ? (node.disk_usage || node.disk || 0) : 0}%`} percent={_online ? (node.disk_usage || node.disk || 0) : 0} color="bg-emerald-500" />
+                  <MetricColumn icon={<Cpu className="h-3 w-3" />} label="CPU" value={_online && (node.cpu_usage ?? node.cpu) != null ? `${node.cpu_usage ?? node.cpu}%` : "—"} percent={_online ? (node.cpu_usage ?? node.cpu ?? 0) : 0} color="bg-cyan-500" />
+                  <MetricColumn icon={<Database className="h-3 w-3" />} label="RAM" value={_online && (node.ram_usage ?? node.ram) != null ? `${node.ram_usage ?? node.ram}%` : "—"} percent={_online ? (node.ram_usage ?? node.ram ?? 0) : 0} color="bg-purple-500" />
+                  <MetricColumn icon={<HardDrive className="h-3 w-3" />} label="DISK" value={_online && (node.disk_usage ?? node.disk) != null ? `${node.disk_usage ?? node.disk}%` : "—"} percent={_online ? (node.disk_usage ?? node.disk ?? 0) : 0} color="bg-emerald-500" />
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5 min-w-0">

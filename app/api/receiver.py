@@ -1408,16 +1408,20 @@ async def receive_heartbeat(request: Request):
     # install as active; revoked installs terminate pre-auth. A pending_uninstall
     # install proceeds ONLY while its uninstall command is still PENDING (graceful path).
     _iid2 = data.get("install_id")
+    _confirmed_install = False
     try:
         if _iid2:
             _rc2 = await get_async_db()
             await _rc2.execute("CREATE TABLE IF NOT EXISTS installs (install_id TEXT PRIMARY KEY, node_id TEXT, status TEXT, created_at TEXT)")
             # Q3 (Claude): pre-auth = READ-ONLY. Never create active install from unauthenticated input.
             _istatus = None
-            async with _rc2.execute("SELECT status FROM installs WHERE install_id=?", (_iid2,)) as _cur2:
+            async with _rc2.execute(
+                "SELECT status, EXISTS(SELECT 1 FROM confirmed_installs WHERE install_id=installs.install_id) "
+                "FROM installs WHERE install_id=?", (_iid2,)
+            ) as _cur2:
                 _irow = await _cur2.fetchone()
                 if _irow:
-                    _istatus = _irow[0]
+                    _istatus, _confirmed_install = _irow
             _terminate = (_istatus == "revoked")
             if not _terminate and _istatus == "pending_uninstall":
                 _up = None
@@ -1500,8 +1504,11 @@ async def receive_heartbeat(request: Request):
         try:
             _rc3 = await get_async_db()
             _cur_st = None
-            async with _rc3.execute("SELECT status FROM installs WHERE install_id=?", (_iid2,)) as _c3:
+            async with _rc3.execute("SELECT status,node_id FROM installs WHERE install_id=?", (_iid2,)) as _c3:
                 _r3 = await _c3.fetchone()
+                if _r3 and _r3[1] != node_id:
+                    await _rc3.close()
+                    return {"status": "rejected", "reason": "install_mismatch"}
                 if _r3:
                     _cur_st = _r3[0]
             if _cur_st == "pending_uninstall":
@@ -1619,6 +1626,15 @@ async def receive_heartbeat(request: Request):
     pending_cmds = []
     try:
         conn = await get_async_db()
+        if _iid2 and not _confirmed_install and _auth_method == "secret":
+            await conn.execute(
+                "INSERT OR IGNORE INTO confirmed_installs (install_id,node_id,first_seen) "
+                "SELECT i.install_id,i.node_id,? FROM installs i "
+                "JOIN install_ids d ON d.install_id=i.install_id "
+                "JOIN enrollment_codes e ON e.code=d.token_used AND e.used_by_node_id=i.node_id "
+                "WHERE i.install_id=? AND i.node_id=? AND i.status='active'",
+                (now.isoformat(), _iid2, node_id))
+            await conn.commit()
         await conn.execute("CREATE TABLE IF NOT EXISTS command_queue (cmd_id TEXT PRIMARY KEY, node_id TEXT, action TEXT, payload TEXT, status TEXT, result TEXT, timestamp DATETIME DEFAULT CURRENT_TIMESTAMP, install_id TEXT)")
         # Roadmap Phase 0: TTL is enforced HERE, at delivery — not only
         # by the service-command sweep, which runs only when a /svc

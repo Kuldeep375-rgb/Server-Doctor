@@ -72,11 +72,9 @@ export default function AgentSetup() {
     return () => clearInterval(id);
   }, [enrollCode, codeExpired]);
 
-  const authQuery = enrollCode && !codeExpired ? `code=${encodeURIComponent(enrollCode)}` : "";
-
-  const commands: any = {
-    LINUX: authQuery ? `curl -ksSL "${API_BASE}/api/v1/installers/install.sh?${authQuery}" | sudo bash` : "",
-    WINDOWS: authQuery ? `Invoke-WebRequest -Uri "${API_BASE}/api/v1/installers/install.ps1?${authQuery}" -OutFile "$env:TEMP\\sd_install.ps1"; powershell -ExecutionPolicy Bypass -File "$env:TEMP\\sd_install.ps1"` : ""
+  const commands: Record<string, string> = {
+    LINUX: `(set -o pipefail; read -rsp 'Pairing code: ' pairing && printf 'X-Enrollment-Code: %s\\n' "$pairing" | curl -fsS -H @- "${API_BASE}/api/v1/installers/install.sh" | sudo bash)`,
+    WINDOWS: `$pairing = Get-Credential -UserName pairing -Message 'Enter pairing code as password'; if ($pairing) { try { $script = Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -Headers @{'X-Enrollment-Code'=$pairing.GetNetworkCredential().Password} -Uri "${API_BASE}/api/v1/installers/install.ps1"; & ([scriptblock]::Create($script.Content)) } finally { Remove-Variable pairing,script -ErrorAction SilentlyContinue } }`
   };
   const commandBlocked = licFull || !enrollCode || codeExpired || codeDenied;
 
@@ -84,19 +82,19 @@ export default function AgentSetup() {
     LINUX: [
       "Copy the command above",
       "Paste it in the Linux terminal and press Enter",
-      "Wait 10 seconds, then click Verify Connection below",
+      "Enter the pairing code at the prompt, then click Verify Connection",
     ],
     WINDOWS: [
       "Copy the command above",
       "Open PowerShell as Administrator, paste and press Enter",
-      "Wait 10 seconds, then click Verify Connection below",
+      "Enter the pairing code at the prompt, then click Verify Connection",
     ],
   };
 
   const handleCopy = () => {
     if (licFull) { toast.error("Licence limit reached — new nodes are blocked. Free a node or upgrade the licence first."); return; }
     if (codeExpired) { toast.error("This enrollment code has expired — generate a new one."); return; }
-    if (!authQuery) { toast.error("Code is still loading, please wait."); return; }
+    if (!enrollCode) { toast.error("Code is still loading, please wait."); return; }
     const textToCopy = commands[activeTab];
     if (navigator.clipboard && window.isSecureContext) {
         navigator.clipboard.writeText(textToCopy);
@@ -117,18 +115,19 @@ export default function AgentSetup() {
   };
 
   const handleGenerateCode = async (silent = false) => {
-    if (generatingCode) return;
+    if (generatingCode || isVerifying) return;
     if (licFull) { if (!silent) toast.error("Licence limit reached — new nodes are blocked."); return; }
     setGeneratingCode(true);
     setCodeDenied(false);
     try {
       const res = await axios.post(`${API_BASE}/api/v1/enrollment/code`, {}, { headers: authHeaders() });
-      setEnrollCode(res.data.code || "");
+      if (!res.data.code) throw new Error("Missing pairing code");
+      setEnrollCode(res.data.code);
       // Contract returns expires_at; fall back to +10 min only if absent.
-      setEnrollExpiry(res.data.expires_at ? String(res.data.expires_at) : new Date(Date.now() + 10 * 60 * 1000).toISOString());
+      setEnrollExpiry(new Date(res.data.expires_at_epoch * 1000).toISOString());
       setNowMs(Date.now());
       setConnectionFound(false);
-      if (!silent) toast.success("New one-time enrollment code generated — it is already included in the install command below.");
+      if (!silent) toast.success("New one-time enrollment code generated — enter it when prompted.");
     } catch (e: any) {
       if (e?.response?.status === 403) { setCodeDenied(true); if (!silent) toast.error("Servers-control permission required."); }
       else toast.error(e?.response?.data?.detail || e?.response?.data?.message || "Code generation failed.");
@@ -147,7 +146,7 @@ export default function AgentSetup() {
   }, [licLoaded, licFull]);
 
   const verifyConnection = async () => {
-    if (!enrollCode) return;
+    if (!enrollCode || generatingCode) return;
     setIsVerifying(true);
     setConnectionFound(false);
     try {
@@ -155,10 +154,12 @@ export default function AgentSetup() {
       // since expired — what matters is whether it was claimed).
       const res = await axios.post(`${API_BASE}/api/v1/enrollment/verify`, { code: enrollCode }, { headers: authHeaders() });
       const d = res.data || {};
-      if (d.claimed) {
+      if (d.connected && d.online) {
         setConnectionFound(true);
-        toast.success(`Node connected${d.hostname ? `: ${d.hostname}` : ""}${d.online ? " (online)" : " (claimed — not reporting yet)"}.`);
+        toast.success(`Node connected${d.hostname ? `: ${d.hostname}` : ""}.`);
         fetchCurrentNodeCount();
+      } else if (d.claimed) {
+        toast.info(d.install_id ? "Registered, but currently offline." : "Registered. Waiting for the first authenticated heartbeat.");
       } else {
         toast.error(codeExpired
           ? "This code expired without being claimed — generate a new code and run the new command."
@@ -212,7 +213,7 @@ export default function AgentSetup() {
           <div className={`mb-4 p-4 rounded-xl border ${codeExpired ? 'bg-amber-50 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/20' : 'bg-slate-50 dark:bg-white/5 border-slate-200 dark:border-white/10'}`}>
             <div className="flex flex-wrap justify-between items-center gap-2 mb-2">
               <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">One-time enrollment code</span>
-              <button onClick={() => handleGenerateCode(false)} disabled={generatingCode || licFull}
+              <button onClick={() => handleGenerateCode(false)} disabled={generatingCode || isVerifying || licFull}
                 title={licFull ? "Licence limit reached — new nodes are blocked" : undefined}
                 className="flex items-center gap-1.5 text-[11px] text-cyan-700 hover:text-cyan-700 dark:hover:text-cyan-500 font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
                 <KeyRound className="h-3 w-3" />
@@ -232,7 +233,7 @@ export default function AgentSetup() {
                   </div>
                 ) : (
                   <div className="text-[10px] text-slate-600 mt-1 flex flex-wrap items-center gap-x-2">
-                    <span>Single use only — already included in the install command below, nothing to append.</span>
+                    <span>Single use only. Enter this code at the installer prompt.</span>
                     <span className="inline-flex items-center gap-1 font-bold text-cyan-700 dark:text-cyan-400"><Clock className="h-3 w-3" /> Expires in {codeCountdown}</span>
                   </div>
                 )}
@@ -318,10 +319,10 @@ export default function AgentSetup() {
             {connectionFound ? "Node connected" : "Waiting for agent…"}
           </h3>
           <p className="text-[11px] text-slate-600 mt-1.5 leading-relaxed">
-            {connectionFound ? "Handshake complete. Telemetry is streaming." : "Run the install command on the target node, then verify."}
+            {connectionFound ? "Authenticated heartbeat received." : "Run the command, enter the pairing code when prompted, then verify."}
             <br/><span className="font-mono text-cyan-700 dark:text-cyan-400">{API_BASE.replace(/^https?:\/\//, "")}</span>
           </p>
-          <Button onClick={verifyConnection} disabled={isVerifying || !enrollCode}
+          <Button onClick={verifyConnection} disabled={isVerifying || generatingCode || !enrollCode}
             className="mt-6 w-full bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 hover:bg-slate-200 dark:hover:bg-slate-800 text-[11px] font-bold uppercase tracking-widest h-12 rounded-xl">
             {isVerifying ? <Loader2 className="h-4 w-4 animate-spin mr-2 text-cyan-700 dark:text-cyan-500" /> : <Signal className="h-4 w-4 mr-2 text-slate-600" />}
             <span className="text-slate-700 dark:text-white">Verify connection</span>

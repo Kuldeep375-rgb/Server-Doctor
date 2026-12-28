@@ -1,5 +1,6 @@
 #!/bin/bash
 set -e
+umask 077
 MASTER_URL="{{MASTER_URL_BASE}}"
 SECURE_TOKEN="{{SECURE_TOKEN}}"
 
@@ -27,13 +28,13 @@ fi
 
 # Pre-flight connectivity check to Master before modifying system
 if command -v curl >/dev/null 2>&1; then
-    if ! curl -ksSf --max-time 8 "${MASTER_URL}/api/health" > /dev/null 2>&1; then
+    if ! curl -sSf --max-time 8 "${MASTER_URL}/api/health" > /dev/null 2>&1; then
         echo "❌ FAIL: Cannot reach Server Doctor Master at ${MASTER_URL}/api/health"
         exit 1
     fi
 fi
 
-sudo mkdir -p /opt/server-doctor
+sudo install -d -m 700 /opt/server-doctor /etc/server-doctor
 cd /opt/server-doctor
 if [ ! -d "venv" ]; then python3 -m venv --system-site-packages venv 2>/dev/null || python3 -m venv venv; fi
 source venv/bin/activate
@@ -232,7 +233,7 @@ def _seal_register_key():
                     with open(CONFIG_PATH, "r") as _f:
                         _cfg = json.load(_f)
                 _cfg["sealing_key_registered"] = True
-                with open(CONFIG_PATH, "w") as _f:
+                with os.fdopen(os.open(CONFIG_PATH, os.O_CREAT | os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w") as _f:
                     json.dump(_cfg, _f)
                 os.chmod(CONFIG_PATH, 0o600)
             except Exception:
@@ -257,7 +258,7 @@ def load_agent_identity():
                     return
     except Exception as _e:
         _log_error(f"identity config read failed: {_e}")
-    if ENROLL_CODE and ENROLL_CODE != "{{ENROLL_CODE}}":
+    if ENROLL_CODE:
         try:
             # Security Round (2026-11-18): generate the sealing
             # keypair on the node first; only the public key travels
@@ -275,12 +276,12 @@ def load_agent_identity():
                 AGENT_SECRET = _d["secret"]
                 try:
                     os.makedirs("/etc/server-doctor", exist_ok=True)
-                    with open(CONFIG_PATH, "w") as _f:
+                    with os.fdopen(os.open(CONFIG_PATH, os.O_CREAT | os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w") as _f:
                         json.dump({"node_id": NODE_ID, "secret": AGENT_SECRET,
                                    "sealing_key_registered": bool(_seal_pub and _d.get("sealed_commands"))}, _f)
                     os.chmod(CONFIG_PATH, 0o600)
                 except Exception as _e:
-                    _log_error(f"identity config write failed: {_e}")
+                    raise SystemExit("Cannot persist agent credentials")
                 return
         except Exception as _e:
             _log_error(f"enrollment failed: {_e}")
@@ -4132,7 +4133,7 @@ while True:
                     if _new_secret:
                         try:
                             os.makedirs("/etc/server-doctor", exist_ok=True)
-                            with open(CONFIG_PATH, "w") as _f:
+                            with os.fdopen(os.open(CONFIG_PATH, os.O_CREAT | os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w") as _f:
                                 json.dump({"node_id": NODE_ID, "secret": _new_secret}, _f)
                             os.chmod(CONFIG_PATH, 0o600)
                             AGENT_SECRET = _new_secret
@@ -4329,7 +4330,7 @@ echo "⏳ Verifying installation with Master..."
 VERIFY_OK=0
 for i in $(seq 1 10); do
     sleep 3
-    if curl -ksSf --max-time 5 "${MASTER_URL}/api/v1/installers/verify/{{INSTALL_ID}}" 2>/dev/null | grep -q '"verified":true\|"verified": true'; then
+    if curl -sSf --max-time 5 "${MASTER_URL}/api/v1/installers/verify/{{INSTALL_ID}}" 2>/dev/null | grep -q '"verified":true\|"verified": true'; then
         VERIFY_OK=1
         break
     fi
@@ -4338,4 +4339,5 @@ if [ "$VERIFY_OK" -eq 1 ]; then
     echo "✅ VERIFIED: Linux Enterprise Agent installed and heartbeating (backend-confirmed)."
 else
     echo "⚠️ WARNING: Service started, but backend verification timed out (30s). Check /opt/server-doctor/agent.log."
+    exit 1
 fi

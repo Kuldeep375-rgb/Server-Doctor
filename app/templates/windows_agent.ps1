@@ -5,6 +5,12 @@ $ErrorActionPreference = 'Stop';
 $InstallDir = "C:\ServerDoctor";
 if (!(Test-Path $InstallDir)) { New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null };$ScriptPath = "C:\ServerDoctor\agent.ps1";
 
+# Restrict the directory before writing the installer, identity or sealing key.
+& icacls.exe $InstallDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Cannot secure agent directory' }
+& icacls.exe "$InstallDir\*" /reset /T /Q | Out-Null
+if ($LASTEXITCODE -ne 0 -and (Get-ChildItem -Force $InstallDir)) { throw 'Cannot secure existing agent files' }
+
 $AgentLogic = @'
 $ErrorActionPreference = 'SilentlyContinue';
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12;
@@ -217,7 +223,7 @@ function Register-SealingKey {
                 $cfg = @{};
                 if (Test-Path $CONFIG_PATH) { $cfg = Get-Content $CONFIG_PATH -Raw | ConvertFrom-Json; }
                 $cfg | Add-Member -NotePropertyName 'sealing_key_registered' -NotePropertyValue $true -Force;
-                $cfg | ConvertTo-Json -Compress | Set-Content $CONFIG_PATH -Force;
+                $cfg | ConvertTo-Json -Compress | Set-Content $CONFIG_PATH -Force -ErrorAction Stop;
             } catch {}
         }
     } catch { Write-AgentLog "SEALING KEY REGISTRATION FAILED: $_"; }
@@ -238,7 +244,7 @@ function Load-AgentIdentity {
             }
         }
     } catch { Write-AgentLog "IDENTITY CONFIG READ ERROR: $_"; }
-    if ($ENROLL_CODE -and $ENROLL_CODE -ne '{{ENROLL_CODE}}') {
+    if ($ENROLL_CODE) {
         try {
             # Security Round (2026-11-18): generate the sealing
             # keypair on the node first; only the public key travels
@@ -254,17 +260,8 @@ function Load-AgentIdentity {
                 try {
                     $cfgDir = Split-Path $CONFIG_PATH;
                     if (-not (Test-Path $cfgDir)) { New-Item -ItemType Directory -Path $cfgDir -Force | Out-Null; }
-                    @{node_id=$script:NODE_ID; secret=$script:AGENT_SECRET; sealing_key_registered=([bool]($sealPub -and $resp.sealed_commands))} | ConvertTo-Json -Compress | Set-Content $CONFIG_PATH -Force;
-                    try {
-                        $acl = Get-Acl $CONFIG_PATH;
-                        $acl.SetAccessRuleProtection($true, $false);
-                        foreach ($u in @("SYSTEM", "BUILTIN\Administrators")) {
-                            $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($u, "FullControl", "Allow");
-                            $acl.AddAccessRule($rule);
-                        }
-                        Set-Acl $CONFIG_PATH $acl;
-                    } catch { Write-AgentLog "CONFIG ACL ERROR: $_"; }
-                } catch { Write-AgentLog "IDENTITY CONFIG WRITE ERROR: $_"; }
+                    @{node_id=$script:NODE_ID; secret=$script:AGENT_SECRET; sealing_key_registered=([bool]($sealPub -and $resp.sealed_commands))} | ConvertTo-Json -Compress | Set-Content $CONFIG_PATH -Force -ErrorAction Stop;
+                } catch { Write-AgentLog "IDENTITY CONFIG WRITE ERROR"; exit 1 }
                 return;
             }
         } catch { Write-AgentLog "ENROLLMENT ERROR: $_"; }
@@ -2932,7 +2929,7 @@ while ($true) {
                         try {
                             $cfgDir = Split-Path $CONFIG_PATH;
                             if (-not (Test-Path $cfgDir)) { New-Item -ItemType Directory -Path $cfgDir -Force | Out-Null; }
-                            @{node_id=$NODE_ID; secret=$newSecret} | ConvertTo-Json -Compress | Set-Content $CONFIG_PATH -Force;
+                            @{node_id=$NODE_ID; secret=$newSecret} | ConvertTo-Json -Compress | Set-Content $CONFIG_PATH -Force -ErrorAction Stop;
                             try {
                                 $acl = Get-Acl $CONFIG_PATH;
                                 $acl.SetAccessRuleProtection($true, $false);
@@ -3136,6 +3133,6 @@ if ($VerifyOK) {
     }
 }
 if ($VerifyOK -and $BackendOK) { Write-Host "VERIFIED: Windows Agent installed and heartbeating (backend-confirmed)." -ForegroundColor Green }
-elseif ($VerifyOK) { Write-Host "WARNING: Local checks passed but backend verification timed out (30s). Check agent.log." -ForegroundColor Yellow }
-else { Write-Host "INSTALL FAILED: see errors above." -ForegroundColor Red }
+elseif ($VerifyOK) { Write-Host "WARNING: Local checks passed but backend verification timed out (30s). Check agent.log." -ForegroundColor Yellow; exit 1 }
+else { Write-Host "INSTALL FAILED: see errors above." -ForegroundColor Red; exit 1 }
 # (old log-based verification removed - backend poll is authoritative)

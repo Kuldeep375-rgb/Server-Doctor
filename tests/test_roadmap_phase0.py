@@ -509,7 +509,7 @@ def test_sunset(client, token, fleet_token, node1, secret1):
           r.status_code == 200, str(r.status_code))
     r = client.post("/api/v1/enrollment/code", headers=_auth(token), json={})
     code = r.json().get("code", "")
-    r = client.get("/api/v1/installers/install.sh?code=%s" % code)
+    r = client.get("/api/v1/installers/install.sh", headers={"X-Enrollment-Code": code})
     check("sunset: code-based install still works after sunset",
           r.status_code == 200, str(r.status_code))
     r = _hb(client, node1, secret=secret1, install_id="P0INSTALL0001")
