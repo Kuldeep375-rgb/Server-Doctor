@@ -21,3 +21,5 @@ backups/
 jwt_secret
 *.db-shm
 *.db-wal
+
+!app/core/secrets.py
