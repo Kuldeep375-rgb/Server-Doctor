@@ -3,6 +3,10 @@ from fastapi.responses import PlainTextResponse
 from app.api.settings import get_db
 from app.core.auth import require_permission
 import os as _os
+import asyncio
+import datetime
+from contextlib import closing
+from app.api.enrollment import _code_hash
 
 router = APIRouter(tags=["Smart Installers"])
 
@@ -74,12 +78,22 @@ def _record_package(record_id, template_name):
         return f.read(), row[0], None
 
 
+def _upgrade_authorized(request, token):
+    """Only legacy clients without agent headers may use the fleet token."""
+    node = request.headers.get("X-Node-Id")
+    secret = request.headers.get("X-Agent-Secret")
+    if node is None and secret is None:
+        return installer_download_allowed(token, False, True)[0]
+    if not node or not secret or token:
+        return False
+    from app.core.agent_auth import authenticate_agent_sync
+    ok, method, _ = authenticate_agent_sync(node, secret, "")
+    return ok and method == "secret"
+
+
 def _serve_record_package(request, token, record_id, template_name):
-    """Shared token-gated serving for a record-pinned installer."""
-    _is_upg = True  # a record package is always an upgrade download
-    _dl_ok, _dl_reason = installer_download_allowed(token, False, _is_upg)
-    if not _dl_ok:
-        return PlainTextResponse("ERROR: %s\n" % (_dl_reason or "Invalid or missing installer token."), status_code=403)
+    if not _upgrade_authorized(request, token):
+        return PlainTextResponse("Invalid update credentials.", status_code=403)
     template_text, version, err = _record_package(record_id, template_name)
     if err:
         return PlainTextResponse("ERROR: %s\n" % err, status_code=404)
@@ -88,14 +102,14 @@ def _serve_record_package(request, token, record_id, template_name):
     try:
         _db = get_db()
         _db.execute("INSERT INTO install_ids (install_id, created_at, token_used) VALUES (?, ?, ?)",
-                    (install_id, _token_now_str(), token[:8]))
+                    (install_id, _token_now_str(), ""))
         _db.commit(); _db.close()
     except: pass
     script = _render_installer(template_text, master_url_base, token,
                                "", install_id, version)
     if template_name == "windows_agent.ps1":
         _validate_powershell_template(script, "windows_agent.ps1")
-    return PlainTextResponse(script)
+    return PlainTextResponse(script, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/agent/{record_id}/install.sh", response_class=PlainTextResponse)
@@ -108,13 +122,13 @@ async def linux_record_installer(request: Request, record_id: int, token: str = 
     since. Upgrade downloads are never refused on licence capacity
     (updates are a safety mechanism, Phase 3 decision).
     """
-    return _serve_record_package(request, token, record_id, "linux_agent.sh")
+    return await asyncio.to_thread(_serve_record_package, request, token, record_id, "linux_agent.sh")
 
 
 @router.get("/agent/{record_id}/install.ps1", response_class=PlainTextResponse)
 async def windows_record_installer(request: Request, record_id: int, token: str = ""):
     """The Windows installer for one staged record (version-pinned)."""
-    return _serve_record_package(request, token, record_id, "windows_agent.ps1")
+    return await asyncio.to_thread(_serve_record_package, request, token, record_id, "windows_agent.ps1")
 import secrets
 import json
 import re
@@ -273,46 +287,44 @@ def _get_master_url(request: Request):
 # =====================================================================
 LINUX_AGENT_TEMPLATE = _load_template("linux_agent.sh")
 
-@router.get("/install.sh", response_class=PlainTextResponse)
-async def linux_installer(request: Request, token: str = "", code: str = ""):
-    # Validate code only — it is atomically consumed by /enroll, NOT at download (Bug 1 fix)
-    _code_ok = False
+def _live_installer(request, token, template_name):
+    # A download is repeatable. Only registration consumes a pairing code.
+    code = request.headers.get("X-Enrollment-Code", "")
+    if "code" in request.query_params:
+        return PlainTextResponse("Use the pairing code prompt.", status_code=403)
+    upgrade = not code and request.query_params.get("upgrade") == "1"
     if code:
-        try:
-            _db = get_db()
-            _row = _db.execute("SELECT expires_at, used_at FROM enrollment_codes WHERE code=?", (__import__("hashlib").sha256(code.encode()).hexdigest(),)).fetchone()
-            _db.close()
-            if _row and not _row[1]:
-                import datetime as _dt
-                if _row[0] > _dt.datetime.now().isoformat():
-                    _code_ok = True
-        except Exception:
-            pass
-    _is_upg = request.query_params.get("upgrade", "") == "1"
-    _dl_ok, _dl_reason = installer_download_allowed(token, _code_ok, _is_upg)
-    if not _dl_ok:
-        return PlainTextResponse("ERROR: %s\n" % (_dl_reason or "Invalid or missing installer token."), status_code=403)
-    _cap_ok, _used_n, _max_n, _cap_reason = _license_has_capacity()
-    if not _cap_ok and not _is_upg:
-        return PlainTextResponse(f"ERROR: {_cap_reason} ({_used_n}/{_max_n} nodes enrolled). Existing nodes keep being monitored.\n", status_code=403)
-    master_url_base = _get_master_url(request)
-    # Unique install ID per download; revoked on node deletion
-    install_id = uuid.uuid4().hex[:16]
-    try:
-        _db = get_db()
-        _db.execute("INSERT INTO install_ids (install_id, created_at, token_used) VALUES (?, ?, ?)",
-                    (install_id, _token_now_str(), token[:8]))
-        _db.commit(); _db.close()
-    except: pass
-    
-    _lin_tpl = _load_template("linux_agent.sh")
-    script = _render_installer(_lin_tpl, master_url_base, token, code,
-                               install_id, AGENT_VERSION)
-    return script
+        token = ""
+        with closing(get_db()) as db:
+            row = db.execute(
+                "SELECT 1 FROM enrollment_codes WHERE code=? AND used_at IS NULL AND expires_at>?",
+                (_code_hash(code), datetime.datetime.now().isoformat())).fetchone()
+        if not row:
+            return PlainTextResponse("Invalid or expired pairing code.", status_code=403)
+    elif not upgrade or not _upgrade_authorized(request, token):
+        return PlainTextResponse("Invalid or missing installer credentials.", status_code=403)
+    if not upgrade:
+        allowed, used, limit, reason = _license_has_capacity()
+        if not allowed:
+            return PlainTextResponse(f"{reason} ({used}/{limit} nodes enrolled).", status_code=403)
 
-# =====================================================================
-# 2. RAW WINDOWS TEMPLATE (No Python Format Execution - Zero Bug Guarantee)
-# =====================================================================
+    template = _load_template(template_name)
+    if template_name == "windows_agent.ps1":
+        _validate_powershell_template(template, template_name)
+    install_id = uuid.uuid4().hex
+    with closing(get_db()) as db:
+        db.execute("INSERT INTO install_ids (install_id, created_at, token_used) VALUES (?, ?, ?)",
+                   (install_id, _token_now_str(), _code_hash(code) if code else ""))
+        db.commit()
+    script = _render_installer(template, _get_master_url(request), token, code, install_id, AGENT_VERSION)
+    return PlainTextResponse(script, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/install.sh", response_class=PlainTextResponse)
+async def linux_installer(request: Request, token: str = ""):
+    return await asyncio.to_thread(_live_installer, request, token, "linux_agent.sh")
+
+
 WINDOWS_AGENT_TEMPLATE = _load_template("windows_agent.ps1")
 
 def _validate_powershell_template(template: str, name: str) -> None:
@@ -343,52 +355,21 @@ async def verify_install(install_id: str):
     from fastapi.responses import JSONResponse
     try:
         _db = get_db()
-        _row = _db.execute("SELECT status FROM installs WHERE install_id=?", (install_id,)).fetchone()
-        _db.close()
+        with closing(_db):
+            _row = _db.execute(
+                "SELECT CASE WHEN c.first_seen IS NULL AND i.status='active' "
+                "THEN 'pending' ELSE i.status END FROM installs i "
+                "LEFT JOIN confirmed_installs c ON c.install_id=i.install_id AND c.node_id=i.node_id "
+                "WHERE i.install_id=?", (install_id,)).fetchone()
         if _row and _row[0] == "active":
             return {"verified": True, "status": "active"}
         if _row:
             return JSONResponse({"verified": False, "status": _row[0]}, status_code=202)
         return JSONResponse({"verified": False, "status": "pending"}, status_code=404)
-    except Exception as e:
-        return JSONResponse({"verified": False, "error": str(e)}, status_code=500)
+    except Exception:
+        return JSONResponse({"verified": False, "error": "Verification unavailable"}, status_code=503)
 
 
 @router.get("/install.ps1", response_class=PlainTextResponse)
-async def windows_installer(request: Request, token: str = "", code: str = ""):
-    # Validate code only — it is atomically consumed by /enroll, NOT at download (Bug 1 fix)
-    _code_ok = False
-    if code:
-        try:
-            _db = get_db()
-            _row = _db.execute("SELECT expires_at, used_at FROM enrollment_codes WHERE code=?", (__import__("hashlib").sha256(code.encode()).hexdigest(),)).fetchone()
-            _db.close()
-            if _row and not _row[1]:
-                import datetime as _dt
-                if _row[0] > _dt.datetime.now().isoformat():
-                    _code_ok = True
-        except Exception:
-            pass
-    _is_upg = request.query_params.get("upgrade", "") == "1"
-    _dl_ok, _dl_reason = installer_download_allowed(token, _code_ok, _is_upg)
-    if not _dl_ok:
-        return PlainTextResponse("ERROR: %s" % (_dl_reason or "Invalid or missing installer token."), status_code=403)
-    _cap_ok, _used_n, _max_n, _cap_reason = _license_has_capacity()
-    if not _cap_ok and not _is_upg:
-        return PlainTextResponse(f"ERROR: {_cap_reason} ({_used_n}/{_max_n} nodes enrolled). Existing nodes keep being monitored.", status_code=403)
-    master_url_base = _get_master_url(request)
-    # Unique install ID per download; revoked on node deletion
-    install_id = uuid.uuid4().hex[:16]
-    try:
-        _db = get_db()
-        _db.execute("INSERT INTO install_ids (install_id, created_at, token_used) VALUES (?, ?, ?)",
-                    (install_id, _token_now_str(), token[:8]))
-        _db.commit(); _db.close()
-    except: pass
-    
-    # Q4 (Claude): fresh load per request - no stale import-time cache
-    _win_tpl = _load_template("windows_agent.ps1")
-    _validate_powershell_template(_win_tpl, "windows_agent.ps1")
-    script = _render_installer(_win_tpl, master_url_base, token, code,
-                               install_id, AGENT_VERSION)
-    return script
+async def windows_installer(request: Request, token: str = ""):
+    return await asyncio.to_thread(_live_installer, request, token, "windows_agent.ps1")

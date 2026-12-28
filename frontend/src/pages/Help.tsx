@@ -14,11 +14,7 @@ const docsData: any = {
         
         <div className="space-y-2">
             <h3 className="text-slate-900 dark:text-white font-bold text-sm uppercase">1. Install Agent</h3>
-            <p className="text-slate-600 text-xs">Open Agent Setup in the sidebar. It generates the install command for your backend, with the installer token already included. Run it on the target node:</p>
-            <div className="bg-slate-900 dark:bg-black/50 border border-slate-200 dark:border-white/10 p-4 rounded-xl font-mono text-xs text-green-400">
-                curl -ksSL "http://&lt;backend-host&gt;:&lt;backend-port&gt;/api/v1/installers/install.sh?token=&lt;installer-token&gt;" | sudo bash
-            </div>
-            <p className="text-slate-600 text-xs">For Windows, Agent Setup shows the matching PowerShell command. A one-time enrollment code can be generated on the same page and appended as ?code=CODE; it expires in 10 minutes.</p>
+            <p className="text-slate-600 text-xs">Open Agent Setup, copy the command for Linux or Windows and enter the single-use pairing code when prompted. It expires in 10 minutes. Verify the connection after the first heartbeat.</p>
         </div>
 
         <div className="space-y-2">

@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, Request
 from app.core.auth import require_permission
 from app.api.settings import get_async_db
+import asyncio
 import datetime
 import secrets
 import hashlib
@@ -76,36 +77,36 @@ def _enroll_rate_ok(ip: str) -> bool:
     _ENROLL_ATTEMPTS[ip] = arr
     return True
 
-async def _audit_enrollment(conn, code, node_id, hostname, ok, reason):
-    try:
-        await conn.execute(
-            "CREATE TABLE IF NOT EXISTS enrollment_audit (ts TEXT, code_prefix TEXT, node_id TEXT, hostname TEXT, ok INTEGER, reason TEXT)"
-        )
-        await conn.execute(
-            "INSERT INTO enrollment_audit (ts, code_prefix, node_id, hostname, ok, reason) VALUES (?, ?, ?, ?, ?, ?)",
-            (_now_iso(), (code or "")[:8], node_id, hostname, 1 if ok else 0, reason),
-        )
-    except Exception:
-        pass
+async def _audit_enrollment(conn, node_id, hostname, ok, reason):
+    await conn.execute(
+        "CREATE TABLE IF NOT EXISTS enrollment_audit (ts TEXT, code_prefix TEXT, node_id TEXT, hostname TEXT, ok INTEGER, reason TEXT)"
+    )
+    await conn.execute(
+        "INSERT INTO enrollment_audit (ts, code_prefix, node_id, hostname, ok, reason) VALUES (?, ?, ?, ?, ?, ?)",
+        (_now_iso(), "", node_id, hostname, int(ok), reason),
+    )
+
 
 @router.post("/enrollment/code")
 async def create_enrollment_code(user=Depends(require_permission("servers_control"))):
     code = secrets.token_urlsafe(24)
     now = datetime.datetime.now()
+    conn = None
     expires = (now + datetime.timedelta(minutes=10)).isoformat()
     try:
         conn = await get_async_db()
         await _ensure_code_table(conn)
-        # single active code: invalidate previous unused codes
-        await conn.execute("UPDATE enrollment_codes SET used_at=? WHERE used_at IS NULL", (_now_iso(),))
+        await _audit_enrollment(conn, "", "", True, "issued")
         await conn.execute(
             "INSERT INTO enrollment_codes (code, created_at, expires_at, used_at, used_by_node_id) VALUES (?, ?, ?, NULL, NULL)",
             (_code_hash(code), _now_iso(), expires),
         )
         await conn.commit()
-        await conn.close()
     except Exception:
         return {"status": "error", "message": "Failed to create code"}
+    finally:
+        if conn is not None:
+            await conn.close()
     return {"status": "success", "code": code, "expires_at": expires, "expires_at_epoch": int((now + datetime.timedelta(minutes=10)).timestamp())}
 
 @router.post("/enroll")
@@ -118,15 +119,20 @@ async def enroll_agent(request: Request):
         data = await request.json()
     except Exception:
         return {"status": "rejected", "reason": "invalid_json"}
+    if not isinstance(data, dict):
+        return {"status": "rejected", "reason": "invalid_json"}
     code = data.get("code", "")
-    hostname = data.get("hostname", "unknown")
-    os_type = data.get("os_type", "unknown")
-    if not code:
+    hostname = str(data.get("hostname") or "unknown")[:255]
+    os_type = str(data.get("os_type") or "unknown")[:32]
+    if not isinstance(code, str) or not code:
         return {"status": "rejected", "reason": "missing_code"}
+    conn = None
     try:
         conn = await get_async_db()
         if conn is None:
             return {"status": "error", "message": "enrollment_failed"}
+        # Serialize capacity reservations, including agents still waiting for a heartbeat.
+        await conn.execute("BEGIN IMMEDIATE")
         await _ensure_code_table(conn)
         await conn.execute(
             "CREATE TABLE IF NOT EXISTS agent_credentials (node_id TEXT PRIMARY KEY, secret_hash TEXT, created_at TEXT, revoked_at TEXT, migration_state TEXT DEFAULT 'active')"
@@ -136,48 +142,50 @@ async def enroll_agent(request: Request):
         async with conn.execute("SELECT expires_at, used_at FROM enrollment_codes WHERE code=?", (_code_hash(code),)) as cur:
             row = await cur.fetchone()
         if not row:
-            await _audit_enrollment(conn, code, "", hostname, False, "invalid_code")
+            await _audit_enrollment(conn, "", hostname, False, "invalid_code")
             await conn.commit()
-            await conn.close()
             return {"status": "rejected", "reason": "invalid_code"}
         expires_at, used_at = row
-        if used_at or expires_at < _now_iso():
-            await _audit_enrollment(conn, code, "", hostname, False, "used_or_expired")
+        if used_at or expires_at <= _now_iso():
+            await _audit_enrollment(conn, "", hostname, False, "used_or_expired")
             await conn.commit()
-            await conn.close()
             return {"status": "rejected", "reason": "code_used" if used_at else "code_expired"}
 
-        # Enforce the licence node limit at enrollment time (Phase 3,
-        # blueprint section 10.8). Only NEW enrolments are refused, and
-        # only at the operative cap: the licensed limit while the licence
-        # is active or in its 30-day grace period, the free tier (5
-        # nodes) otherwise. Existing nodes are never affected. A failure
-        #
-        # check. SD-028: a failure inside the licence check fails
-        # CLOSED for new enrolments; existing nodes are unaffected.
         try:
-            import asyncio as _aio_enr
-            from app.core.state import REALTIME_NODES as _RN_ENR
-            from app.core.license import can_enroll_new_node as _can_enr
-            _allowed_enr, _reason_enr = await _aio_enr.to_thread(
-                _can_enr, len(_RN_ENR))
-            if not _allowed_enr:
-                await _audit_enrollment(conn, code, "", hostname, False, "license_limit")
+            from app.core.state import REALTIME_NODES
+            from app.core.license import can_enroll_new_node
+            from app.core.activation import activation_state
+            from app.core.db import get_license_data
+
+            # /enroll is public. Recheck activation under the same writer
+            # lock as capacity and consumption, even for an already issued code.
+            licence = await asyncio.to_thread(get_license_data)
+            if not activation_state(lic_data=licence or {})["activated"]:
+                await _audit_enrollment(conn, "", hostname, False, "license_inactive")
                 await conn.commit()
-                await conn.close()
+                return {"status": "rejected", "reason": "license_inactive"}
+            occupied = set(REALTIME_NODES)
+            async with conn.execute(
+                "SELECT node_id FROM agent_credentials WHERE revoked_at IS NULL "
+                "UNION SELECT node_id FROM node_state"
+            ) as cur:
+                occupied.update([row[0] async for row in cur])
+            _allowed_enr, _reason_enr = await asyncio.to_thread(
+                can_enroll_new_node, len(occupied), lic_data=licence)
+            if not _allowed_enr:
+                await _audit_enrollment(conn, "", hostname, False, "license_limit")
+                await conn.commit()
                 return {"status": "rejected", "reason": "license_limit",
                         "message": _reason_enr}
         except Exception:
-            await _audit_enrollment(conn, code, "", hostname, False, "license_check_unavailable")
+            await _audit_enrollment(conn, "", hostname, False, "license_check_unavailable")
             await conn.commit()
-            await conn.close()
             return {"status": "rejected", "reason": "license_check_unavailable",
                     "message": "Licence check unavailable. New node enrollment is paused; existing nodes keep being monitored."}
 
-        import asyncio as _aio_enr2
         node_id = f"NODE-{os_type[:3].upper()}-{hostname[:20].upper()}-{secrets.token_hex(3).upper()}"
         secret = secrets.token_urlsafe(32)
-        secret_hash = await _aio_enr2.to_thread(hash_agent_secret, secret)
+        secret_hash = await asyncio.to_thread(hash_agent_secret, secret)
 
         # Atomic claim: only one agent can consume the code
         await conn.execute(
@@ -185,18 +193,21 @@ async def enroll_agent(request: Request):
             (node_id, secret_hash, _now_iso()),
         )
         cur = await conn.execute(
-            "UPDATE enrollment_codes SET used_at=?, used_by_node_id=? WHERE code=? AND used_at IS NULL",
-            (_now_iso(), node_id, _code_hash(code)),
+            "UPDATE enrollment_codes SET used_at=?, used_by_node_id=? WHERE code=? AND used_at IS NULL AND expires_at > ?",
+            (_now_iso(), node_id, _code_hash(code), _now_iso()),
         )
         if cur.rowcount == 0:
             await conn.rollback()
-            await conn.close()
-            return {"status": "rejected", "reason": "code_used"}
-        await _audit_enrollment(conn, code, node_id, hostname, True, "ok")
+            await _audit_enrollment(conn, "", hostname, False, "code_expired")
+            await conn.commit()
+            return {"status": "rejected", "reason": "code_expired"}
+        await _audit_enrollment(conn, node_id, hostname, True, "ok")
         await conn.commit()
-        await conn.close()
     except Exception:
         return {"status": "error", "message": "enrollment_failed"}
+    finally:
+        if conn is not None:
+            await conn.close()
     # Security Round (2026-11-18): the agent generates its sealing
     # keypair on the node at enrolment and sends only the public key.
     # The private key never leaves the node. A node that sends no key
@@ -248,42 +259,38 @@ async def verify_enrollment(request: Request, user=Depends(require_permission("s
         data = await request.json()
     except Exception:
         data = {}
-    code = str(data.get("code") or "")
-    if not code:
-        return {"claimed": False, "reason": "missing_code"}
+    code = data.get("code") if isinstance(data, dict) else None
+    if not isinstance(code, str) or not code:
+        return {"claimed": False, "connected": False, "reason": "missing_code"}
+    conn = await get_async_db()
     try:
-        conn = await get_async_db()
-        await _ensure_code_table(conn)
-        row = None
         async with conn.execute(
-            "SELECT expires_at, used_at, used_by_node_id FROM enrollment_codes WHERE code=?",
-            (_code_hash(code),)) as cur:
+            "SELECT e.expires_at,e.used_at,e.used_by_node_id,i.install_id "
+            "FROM enrollment_codes e LEFT JOIN confirmed_installs c ON c.node_id=e.used_by_node_id "
+            "LEFT JOIN installs i ON i.install_id=c.install_id AND i.node_id=c.node_id AND i.status='active' "
+            "WHERE e.code=? ORDER BY i.created_at DESC LIMIT 1", (_code_hash(code),)
+        ) as cur:
             row = await cur.fetchone()
-        install_id = None
-        if row and row[2]:
-            try:
-                async with conn.execute(
-                    "SELECT install_id FROM installs WHERE node_id=? AND status='active' ORDER BY created_at DESC LIMIT 1",
-                    (row[2],)) as cur:
-                    r2 = await cur.fetchone()
-                    install_id = r2[0] if r2 else None
-            except Exception:
-                pass
-        await conn.close()
     except Exception:
-        return {"claimed": False, "reason": "error"}
+        return {"claimed": False, "connected": False, "reason": "error"}
+    finally:
+        if conn is not None:
+            await conn.close()
     if not row:
-        return {"claimed": False, "reason": "invalid_code"}
-    expires_at, used_at, node_id = row
-    if not used_at:
-        return {"claimed": False, "reason": "expired" if expires_at < _now_iso() else "waiting",
+        return {"claimed": False, "connected": False, "reason": "invalid_code"}
+    expires_at, used_at, node_id, install_id = row
+    if not node_id:
+        expired = used_at or expires_at <= _now_iso()
+        return {"claimed": False, "connected": False, "reason": "expired" if expired else "waiting",
                 "expires_at": expires_at}
     from app.core.state import REALTIME_NODES
+    from app.core.liveness import classify
     node = REALTIME_NODES.get(node_id) or {}
-    return {"claimed": True, "node_id": node_id,
-            "install_id": install_id or node.get("install_id"),
-            "hostname": node.get("hostname") or node_id,
-            "online": bool(node.get("is_online")), "used_at": used_at}
+    online = bool(install_id) and classify(node.get("last_heartbeat")) == "online"
+    return {"claimed": True, "connected": online, "node_id": node_id,
+            "install_id": install_id, "online": online, "used_at": used_at,
+            "hostname": node.get("hostname") or node_id}
+
 
 @router.get("/enrollment/legacy-count")
 async def legacy_token_count(user=Depends(require_permission("servers_control"))):

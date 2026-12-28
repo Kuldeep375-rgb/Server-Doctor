@@ -226,6 +226,9 @@ def _init_db_schema():
                         (channel TEXT PRIMARY KEY, config TEXT)''')
         conn.execute('''CREATE TABLE IF NOT EXISTS license_vault
                         (hardware_key TEXT, license_key TEXT, company TEXT, expiry TEXT, status TEXT DEFAULT 'LOCKED')''')
+        conn.execute("CREATE TABLE IF NOT EXISTS enrollment_codes (code TEXT PRIMARY KEY, created_at TEXT, expires_at TEXT, used_at TEXT, used_by_node_id TEXT)")
+        conn.execute("CREATE TABLE IF NOT EXISTS installs (install_id TEXT PRIMARY KEY, node_id TEXT, status TEXT, created_at TEXT)")
+        conn.execute("CREATE TABLE IF NOT EXISTS confirmed_installs (install_id TEXT PRIMARY KEY, node_id TEXT NOT NULL, first_seen TEXT NOT NULL)")
         conn.execute('''CREATE TABLE IF NOT EXISTS node_state
                         (node_id TEXT PRIMARY KEY, data TEXT, updated_at TEXT)''')
         # NB-SSL-3 (same class as NB-B5): command_queue was only created
