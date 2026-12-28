@@ -2623,12 +2623,14 @@ while ($true) {
                     try {
                         $baseU = ($MASTER_RES -replace "/api/v1/.*", "");
                         if ($cmd.payload.record_id) {
-                            $uUrl = "$baseU/api/v1/installers/agent/$($cmd.payload.record_id)/install.ps1?token=$AGENT_TOKEN&upgrade=1";
+                            $uUrl = "$baseU/api/v1/installers/agent/$($cmd.payload.record_id)/install.ps1?upgrade=1";
                         } else {
-                            $uUrl = "$baseU/api/v1/installers/install.ps1?token=$AGENT_TOKEN&upgrade=1";
+                            $uUrl = "$baseU/api/v1/installers/install.ps1?upgrade=1";
                         }
                         $otaFile = "$env:TEMP\sd_ota.ps1";
-                        Invoke-WebRequest -Uri $uUrl -UseBasicParsing -TimeoutSec 10 -OutFile $otaFile -ErrorAction Stop;
+                        if (-not $NODE_ID -or -not $AGENT_SECRET) { throw 'Missing agent update credentials' }
+                        $updateHeaders = @{ 'X-Node-Id' = $NODE_ID; 'X-Agent-Secret' = $AGENT_SECRET }
+                        Invoke-WebRequest -Uri $uUrl -Headers $updateHeaders -MaximumRedirection 0 -UseBasicParsing -TimeoutSec 10 -OutFile $otaFile -ErrorAction Stop;
                         if ((Test-Path $otaFile) -and ((Get-Item $otaFile).Length -gt 500)) {
                             $rawOta = Get-Content -Path $otaFile -Raw;
                             $hOpen = "@" + "'";

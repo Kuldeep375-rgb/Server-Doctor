@@ -78,12 +78,22 @@ def _record_package(record_id, template_name):
         return f.read(), row[0], None
 
 
+def _upgrade_authorized(request, token):
+    """Only legacy clients without agent headers may use the fleet token."""
+    node = request.headers.get("X-Node-Id")
+    secret = request.headers.get("X-Agent-Secret")
+    if node is None and secret is None:
+        return installer_download_allowed(token, False, True)[0]
+    if not node or not secret or token:
+        return False
+    from app.core.agent_auth import authenticate_agent_sync
+    ok, method, _ = authenticate_agent_sync(node, secret, "")
+    return ok and method == "secret"
+
+
 def _serve_record_package(request, token, record_id, template_name):
-    """Shared token-gated serving for a record-pinned installer."""
-    _is_upg = True  # a record package is always an upgrade download
-    _dl_ok, _dl_reason = installer_download_allowed(token, False, _is_upg)
-    if not _dl_ok:
-        return PlainTextResponse("ERROR: %s\n" % (_dl_reason or "Invalid or missing installer token."), status_code=403)
+    if not _upgrade_authorized(request, token):
+        return PlainTextResponse("Invalid update credentials.", status_code=403)
     template_text, version, err = _record_package(record_id, template_name)
     if err:
         return PlainTextResponse("ERROR: %s\n" % err, status_code=404)
@@ -99,7 +109,7 @@ def _serve_record_package(request, token, record_id, template_name):
                                "", install_id, version)
     if template_name == "windows_agent.ps1":
         _validate_powershell_template(script, "windows_agent.ps1")
-    return PlainTextResponse(script)
+    return PlainTextResponse(script, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/agent/{record_id}/install.sh", response_class=PlainTextResponse)
@@ -112,13 +122,13 @@ async def linux_record_installer(request: Request, record_id: int, token: str = 
     since. Upgrade downloads are never refused on licence capacity
     (updates are a safety mechanism, Phase 3 decision).
     """
-    return _serve_record_package(request, token, record_id, "linux_agent.sh")
+    return await asyncio.to_thread(_serve_record_package, request, token, record_id, "linux_agent.sh")
 
 
 @router.get("/agent/{record_id}/install.ps1", response_class=PlainTextResponse)
 async def windows_record_installer(request: Request, record_id: int, token: str = ""):
     """The Windows installer for one staged record (version-pinned)."""
-    return _serve_record_package(request, token, record_id, "windows_agent.ps1")
+    return await asyncio.to_thread(_serve_record_package, request, token, record_id, "windows_agent.ps1")
 import secrets
 import json
 import re
@@ -291,9 +301,8 @@ def _live_installer(request, token, template_name):
                 (_code_hash(code), datetime.datetime.now().isoformat())).fetchone()
         if not row:
             return PlainTextResponse("Invalid or expired pairing code.", status_code=403)
-    allowed, reason = installer_download_allowed(token, bool(code), upgrade)
-    if not allowed:
-        return PlainTextResponse(reason or "Invalid installer token.", status_code=403)
+    elif not upgrade or not _upgrade_authorized(request, token):
+        return PlainTextResponse("Invalid or missing installer credentials.", status_code=403)
     if not upgrade:
         allowed, used, limit, reason = _license_has_capacity()
         if not allowed:

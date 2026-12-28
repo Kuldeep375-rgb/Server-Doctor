@@ -93,3 +93,51 @@ async def test_fresh_install_and_first_heartbeat(pairing):
     pairing.receiver.REALTIME_NODES[result["node_id"]]["last_heartbeat"] = "2000-01-01"
     stale = await api.verify_enrollment(request(code=code))
     assert stale["claimed"] and not stale["connected"] and not stale["online"]
+
+
+def test_windows_updater_uses_agent_headers(pairing):
+    template = pairing.installers.WINDOWS_AGENT_TEMPLATE
+    upgrade = template.split('elseif ($action -eq "upgrade_agent") {', 1)[1]
+    download = upgrade.split('if ((Test-Path $otaFile)', 1)[0]
+    assert download.count("install.ps1?upgrade=1") == 2
+    assert "$AGENT_TOKEN" not in download
+    assert "'X-Node-Id' = $NODE_ID" in download
+    assert "'X-Agent-Secret' = $AGENT_SECRET" in download
+    assert "Invoke-WebRequest -Uri $uUrl -Headers $updateHeaders -MaximumRedirection 0" in download
+
+
+@pytest.mark.asyncio
+async def test_windows_update_downloads(pairing, monkeypatch):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    api = pairing.api
+    issued = await api.create_enrollment_code()
+    identity = await api.enroll_agent(request(code=issued["code"], os_type="Windows"))
+    node, secret = identity["node_id"], identity["secret"]
+    headers = {"X-Node-Id": node, "X-Agent-Secret": secret}
+    installers = pairing.installers
+    monkeypatch.setattr(installers, "_record_package",
+                        lambda record, name: (installers.WINDOWS_AGENT_TEMPLATE, "7.0", None))
+    monkeypatch.setattr(installers, "get_valid_agent_tokens", lambda: ["legacy"])
+    app = FastAPI()
+    app.include_router(installers.router)
+    paths = ["/install.ps1?upgrade=1", "/agent/42/install.ps1?upgrade=1"]
+    async with AsyncClient(transport=ASGITransport(app), base_url="https://master") as client:
+        assert (await client.get("/install.ps1", headers=headers)).status_code == 403
+        for path in paths:
+            response = await client.get(path, headers=headers)
+            assert response.status_code == 200
+            assert secret not in response.text
+            assert response.headers["cache-control"] == "no-store"
+            if "42" in path:
+                assert "$AGENT_VERSION = '7.0'" in response.text
+            for invalid in [{}, {"X-Node-Id": node}, {"X-Agent-Secret": secret},
+                            {**headers, "X-Node-Id": "unknown"}, {**headers, "X-Agent-Secret": "wrong"}]:
+                assert (await client.get(path, headers=invalid)).status_code == 403
+            assert (await client.get(path + "&token=legacy")).status_code == 200
+            assert (await client.get(path + "&token=legacy", headers=headers)).status_code == 403
+        with sqlite3.connect(pairing.path) as conn:
+            conn.execute("UPDATE agent_credentials SET revoked_at=CURRENT_TIMESTAMP WHERE node_id=?", (node,))
+        for path in paths:
+            assert (await client.get(path, headers=headers)).status_code == 403
